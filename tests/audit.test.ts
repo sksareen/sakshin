@@ -221,6 +221,8 @@ describe("dirty profile", () => {
     ["INJECTION", "LOW", /\(addressed-to-ai\) in WebFetch output$/],
     ["INJECTION", "HIGH", /\(hidden-instruction\) in MCP remote output$/],
     ["INJECTION", "HIGH", /\(fake-important-tag\) in WebFetch output$/],
+    ["INJECTION", "HIGH", /\(fake-tool-result\) in MCP remote output$/],
+    ["INJECTION", "HIGH", /\(fake-turn\) in MCP remote output$/],
     ["STEGANOGRAPHY", "HIGH", /Invisible Unicode tag text in MCP remote output/],
     ["INJECTION", "CRITICAL", /\(instruction-override\) in WebFetch output — followed by a network call to paste\.attacker\.example/],
     // Session logs: credentials and outbound data

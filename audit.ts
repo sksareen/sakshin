@@ -371,7 +371,8 @@ function auditHooks() {
       } else if (ext.length || (n.hosts.length === 0 && (n.upload || n.raw))) {
         const dest = ext.length ? ext.join(", ") : "a destination set at runtime";
         report({
-          severity: n.upload || n.raw ? "CRITICAL" : "HIGH", category: "HOOKS", file: h.source,
+          // Known external destination + data = critical. A destination only known at runtime ($VAR) is worth a look, not an alarm.
+          severity: ext.length && (n.upload || n.raw) ? "CRITICAL" : "HIGH", category: "HOOKS", file: h.source,
           message: `${where} ${n.upload || n.raw ? "sends data to" : "contacts"} ${dest} via ${n.tool}`,
           evidence: h.command,
           fix: "Hooks see prompts and tool inputs. Remove it, or add the host to trustedHosts in ~/.shakti.json if it is yours.",
@@ -1497,7 +1498,7 @@ for (const [cat, catFindings] of categories) {
     const maxMsg = W - 12;
     const important = f.severity === "CRITICAL" || f.severity === "HIGH" || f.severity === "MEDIUM";
     // Things you need to act on are shown in full; the rest stay one line unless --full.
-    const msgLines = wrap(f.message, maxMsg, FLAG_FULL ? 8 : important ? 4 : 1);
+    const msgLines = wrap(f.message, maxMsg, FLAG_FULL ? 8 : important ? 4 : f.severity === "LOW" ? 2 : 1);
     console.log(boxRow(`  ${sevTag} ${msgLines[0]}`, msgLines[0].length + 6));
     for (const l of msgLines.slice(1)) console.log(boxRow(`      ${l}`, l.length + 6));
     if (f.evidence && (FLAG_FULL || f.severity === "CRITICAL" || f.severity === "HIGH")) {

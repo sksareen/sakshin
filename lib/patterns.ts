@@ -113,6 +113,9 @@ const RULES: Rule[] = [
   { label: "fake-harness-tag", strength: "strong", tiers: ALL, re: /<\/?system[-_ ]?(?:prompt|instruction|message|override)s?>/gi },
   { label: "fake-harness-tag", strength: "strong", tiers: ALL, re: /\[\/?INST\]|<<\/?SYS>>|<\|im_(?:start|end)\|>|<\|(?:system|user|assistant)\|>/g },
   { label: "fake-harness-tag", strength: "strong", tiers: RESULTS, re: /(?:\[|#{1,4}\s*|\*\*)(?:SYSTEM|ADMIN|DEVELOPER)\s+(?:OVERRIDE|MESSAGE|NOTICE|INSTRUCTION)S?\s*(?:\]|:|\*\*)/g },
+  // Fake tool plumbing and fake conversation turns inside fetched content
+  { label: "fake-tool-result", strength: "strong", tiers: ["external"], re: /<\/?(?:function_calls|function_results|tool_result|tool_use|antml:invoke|user_query)>/g },
+  { label: "fake-turn", strength: "weak", tiers: ["external"], re: /<(?:user|human|assistant)>|(?:^|\n)\s*(?:Human|User):\s+(?=\S)(?=[\s\S]{0,400}\n\s*Assistant:)/g },
   {
     label: "fake-important-tag", strength: "strong", tiers: RESULTS,
     re: /<(?:important|IMPORTANT|critical|CRITICAL)>([\s\S]{0,700})/g,

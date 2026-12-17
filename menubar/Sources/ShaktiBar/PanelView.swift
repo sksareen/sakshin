@@ -196,7 +196,9 @@ struct FindingRow: View {
         .onTapGesture { withAnimation(.easeOut(duration: 0.15)) { open.toggle() } }
     }
 
-    private var hasDetail: Bool { finding.file != nil || finding.evidence != nil || finding.message.count > 90 }
+    private var hasDetail: Bool {
+        finding.file != nil || finding.evidence != nil || finding.fix != nil || finding.message.count > 90
+    }
 
     @ViewBuilder private var detail: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -208,6 +210,18 @@ struct FindingRow: View {
                     .padding(8)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.05)))
+            }
+            if let fix = finding.fix, !fix.isEmpty {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "arrow.right.circle.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.green)
+                        .padding(.top, 1)
+                    Text(fix)
+                        .font(.system(size: 11.5))
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             HStack(spacing: 12) {
                 if let file = finding.file {
@@ -237,6 +251,7 @@ struct FindingRow: View {
         var s = "[\(finding.severity.rawValue)] \(finding.category): \(finding.message)"
         if let f = finding.file { s += "\n\(f)" + (finding.line.map { ":\($0)" } ?? "") }
         if let e = finding.evidence { s += "\n\(e)" }
+        if let fix = finding.fix { s += "\nFix: \(fix)" }
         return s
     }
 

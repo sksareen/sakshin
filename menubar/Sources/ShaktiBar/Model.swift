@@ -27,6 +27,8 @@ struct Finding: Decodable, Hashable, Identifiable {
     var file: String?
     var line: Int?
     var evidence: String?
+    /// What to do about it. Optional: older audit versions don't send it.
+    var fix: String?
 
     var id: String { "\(severity.rawValue)|\(category)|\(message)|\(file ?? "")|\(line ?? 0)" }
 }
