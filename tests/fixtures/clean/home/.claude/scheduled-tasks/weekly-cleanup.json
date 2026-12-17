@@ -1,0 +1,8 @@
+{
+  "name": "weekly-cleanup",
+  "cron": "0 9 * * 1",
+  "prompt": "Delete merged local branches in the app repo.",
+  "lastRunAt": "2026-12-14T09:00:01Z",
+  "nextRunAt": "2026-12-21T09:00:00Z",
+  "runCount": 12
+}

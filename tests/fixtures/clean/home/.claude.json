@@ -1,0 +1,38 @@
+{
+  "numStartups": 412,
+  "mcpServers": {
+    "coop": {
+      "type": "stdio",
+      "command": "node",
+      "args": [
+        "__HOME__/coding/coop/dist/server.js"
+      ]
+    },
+    "point": {
+      "type": "stdio",
+      "command": "__HOME__/coding/point/bin/point-mcp",
+      "args": []
+    },
+    "printer": {
+      "type": "stdio",
+      "command": "node",
+      "args": [
+        "__HOME__/coding/printer/server.js"
+      ],
+      "env": {
+        "PRINTER_NAME": "office"
+      }
+    },
+    "sauron": {
+      "type": "http",
+      "url": "http://localhost:4319/mcp"
+    }
+  },
+  "projects": {
+    "__HOME__/coding/app": {
+      "allowedTools": [],
+      "mcpServers": {},
+      "hasTrustDialogAccepted": true
+    }
+  }
+}

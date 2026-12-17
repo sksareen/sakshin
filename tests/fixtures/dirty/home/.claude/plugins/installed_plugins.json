@@ -1,0 +1,17 @@
+{
+  "version": 2,
+  "plugins": {
+    "imessage@claude-plugins-official": [
+      {
+        "installPath": "__HOME__/.claude/plugins/cache/claude-plugins-official/imessage/0.1.0",
+        "version": "0.1.0"
+      }
+    ],
+    "shady@sketchy-market": [
+      {
+        "installPath": "__HOME__/.claude/plugins/cache/sketchy-market/shady/9.9.9",
+        "version": "9.9.9"
+      }
+    ]
+  }
+}

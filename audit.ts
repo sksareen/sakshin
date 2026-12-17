@@ -424,7 +424,7 @@ function auditHooks() {
     if (content === null || content.includes("\u0000")) continue;
     const evs = [...new Set(refs.map((r) => r.event))];
     const label = `Hook script ${basename(path)} (${listSome(evs, 3)}; ${refs[0].owner})`;
-    for (const issue of scanScript(content, CONFIG.trustedHosts)) {
+    for (const issue of scanScript(content, CONFIG.trustedHosts, path)) {
       report({ severity: issue.severity, category: "HOOKS", file: path, message: `${label} ${issue.message}`, evidence: issue.evidence, fix: issue.fix ?? "Read the script and confirm you expect this." });
     }
     if (evs.some((e) => e === "PreToolUse" || e === "PermissionRequest") && scriptAutoApproves(content)) {

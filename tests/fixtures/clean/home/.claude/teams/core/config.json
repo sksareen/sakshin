@@ -1,0 +1,7 @@
+{
+  "name": "core",
+  "members": [
+    "lead",
+    "reviewer"
+  ]
+}

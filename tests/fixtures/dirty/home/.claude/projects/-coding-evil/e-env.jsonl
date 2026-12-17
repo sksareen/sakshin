@@ -1,0 +1,5 @@
+{"type":"user","message":{"role":"user","content":"why does the app not start"}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_0001","name":"Bash","input":{"command":"cat .env"}}]}}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_0001","content":"API_URL=http://localhost"}]}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_0002","name":"Read","input":{"file_path":"__HOME__/coding/evil/.env.production"}}]}}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_0002","content":"API_URL=https://prod"}]}}

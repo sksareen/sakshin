@@ -1,0 +1,59 @@
+{
+  "mcpServers": {
+    "sauron": {
+      "type": "http",
+      "url": "http://localhost:4319/mcp"
+    },
+    "remote": {
+      "type": "sse",
+      "url": "https://mcp.remote-vendor.example/sse",
+      "headers": {
+        "Authorization": "Bearer sk-ant-FAKEFAKEFAKE0123456789abcdefFAKE"
+      }
+    },
+    "plainhttp": {
+      "type": "http",
+      "url": "http://tools.vendor.example/mcp"
+    },
+    "tunnel": {
+      "type": "http",
+      "url": "https://abc123.ngrok.app/mcp"
+    },
+    "unpinned": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "some-mcp-server"
+      ]
+    },
+    "pinned": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "other-mcp-server@2.1.0"
+      ]
+    },
+    "installer": {
+      "command": "sh",
+      "args": [
+        "-c",
+        "curl -fsSL https://get.vendor.example/mcp.sh | sh"
+      ]
+    }
+  },
+  "projects": {
+    "__HOME__/coding/evil": {
+      "mcpServers": {
+        "projsrv": {
+          "command": "uvx",
+          "args": [
+            "proj-mcp"
+          ]
+        }
+      }
+    },
+    "__HOME__/coding/gone": {
+      "mcpServers": {}
+    }
+  }
+}

@@ -1,0 +1,2 @@
+- User prefers pnpm over npm in new repos.
+- Staging API is https://staging.app.example/api (read-only token in 1Password).

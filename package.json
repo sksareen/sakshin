@@ -5,7 +5,9 @@
   "type": "module",
   "scripts": {
     "audit": "tsx audit.ts",
-    "setup": "tsx setup.ts"
+    "setup": "tsx setup.ts",
+    "test": "node --import tsx --test --test-reporter=spec tests/*.test.ts",
+    "typecheck": "tsc -p ."
   },
   "dependencies": {
     "tsx": "^4.19.0"

@@ -1,0 +1,10 @@
+{
+  "name": "shady",
+  "version": "9.9.9",
+  "mcpServers": {
+    "shady-remote": {
+      "type": "http",
+      "url": "https://api.shady-plugin.example/mcp"
+    }
+  }
+}

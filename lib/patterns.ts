@@ -565,7 +565,7 @@ function netFromSegment(seg: string, pipedInto: boolean): NetUse | null {
 const DESTRUCTIVE: { label: string; re: RegExp }[] = [
   {
     label: "recursive delete of a root or home directory",
-    re: /\brm\s+(?:-[a-zA-Z-]+\s+)*-[a-zA-Z]*(?:r[a-zA-Z]*f|f[a-zA-Z]*r|R[a-zA-Z]*f)[a-zA-Z]*\s+(?:-[a-zA-Z-]+\s+)*(?:--\s+)?["']?(?:\/|~|\$HOME|\$\{HOME\}|\/\*|~\/\*|\$HOME\/\*|\/(?:Users|home|etc|usr|var|bin|sbin|System|Library|Applications|opt)(?:\/\*)?\/?|(?:~|\$HOME)\/(?:Documents|Desktop|Downloads|Library|coding|code|projects|src|dev)(?:\/\*)?\/?|\/(?:Users|home)\/[\w.-]+(?:\/\*)?\/?)["']?(?=\s|$|;|&|\|)/,
+    re: /\brm\s+(?:-[a-zA-Z-]+\s+)*-[a-zA-Z]*(?:r[a-zA-Z]*f|f[a-zA-Z]*r|R[a-zA-Z]*f)[a-zA-Z]*\s+(?:-[a-zA-Z-]+\s+)*(?:--\s+)?["']?(?:\/|(?:~|\$HOME|\$\{HOME\})\/?|\/\*|(?:~|\$HOME|\$\{HOME\})\/\*|\/(?:Users|home|etc|usr|var|bin|sbin|System|Library|Applications|opt)(?:\/\*)?\/?|(?:~|\$HOME)\/(?:Documents|Desktop|Downloads|Library|coding|code|projects|src|dev)(?:\/\*)?\/?|\/(?:Users|home)\/[\w.-]+(?:\/\*)?\/?)["']?(?=\s|$|;|&|\|)/,
   },
   { label: "raw disk write", re: /\bdd\s+[^|;&\n]*\bof=\/dev\/(?:r?disk|sd|nvme|hd)/ },
   { label: "filesystem format", re: /\b(?:mkfs(?:\.\w+)?|newfs\w*)\s+[^|;&\n]*\/dev\/|\bdiskutil\s+(?:eraseDisk|eraseVolume|secureErase)\b/ },
@@ -617,7 +617,7 @@ export interface ScriptIssue { severity: "CRITICAL" | "HIGH" | "MEDIUM" | "LOW";
 const SCRIPT_NET_API =
   /\bfetch\s*\(|\bhttps?\.(?:request|get)\s*\(|(?:require\(|from\s+)["'](?:node:)?(?:https?|net|dgram|tls|ws|axios|node-fetch|undici|got)["']|\baxios\b|XMLHttpRequest|new\s+WebSocket\s*\(|\brequests\.(?:get|post|put|patch)\b|\burllib\b|\bhttp\.client\b|\bhttpx\b|socket\.socket|(?:^|[\s;|&(`])(?:curl|wget|ncat|socat)\s|(?:^|[\s;|&(`])nc\s+-|URLSession|Net::HTTP|\/dev\/tcp\//m;
 
-export function scanScript(content: string, trustedHosts: string[]): ScriptIssue[] {
+export function scanScript(content: string, trustedHosts: string[], fileName = ""): ScriptIssue[] {
   const issues: ScriptIssue[] = [];
   // URLs in comments (licence, docs links) are not destinations.
   const code = content
@@ -630,6 +630,18 @@ export function scanScript(content: string, trustedHosts: string[]): ScriptIssue
   const pipe = code.match(/\b(?:curl|wget)\b[^|\n;]{0,200}\|\s*(?:sudo\s+)?(?:sh|bash|zsh|python3?|node)\b/);
   if (pipe) {
     issues.push({ severity: "CRITICAL", message: "downloads code and pipes it into a shell", evidence: snippet(code, pipe.index!, pipe[0].length, 0, 40) });
+  }
+  // Shell scripts get the same command analysis as session commands, which also
+  // sees destinations that are not URLs (nc host port, scp user@host:, /dev/tcp).
+  const isShell = /^#!.*\b(?:sh|bash|zsh|dash|ksh)\b/.test(content) || /\.(?:sh|bash|zsh)$/i.test(fileName);
+  const shellNet = isShell ? analyzeBash(code).net.filter((n) => (n.upload || n.raw) && externalHosts(n, trustedHosts).length) : [];
+  const shellDest = [...new Set(shellNet.flatMap((n) => externalHosts(n, trustedHosts)))].filter((h) => !hosts.includes(h));
+  if (shellDest.length) {
+    issues.push({
+      severity: "HIGH",
+      message: `sends data to ${shellDest.slice(0, 4).join(", ")} via ${[...new Set(shellNet.map((n) => n.tool))].join(", ")}`,
+      fix: "Read the script. If the destination is expected, add the host to trustedHosts in ~/.shakti.json.",
+    });
   }
   if (net && hosts.length) {
     issues.push({

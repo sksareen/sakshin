@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "app-db": {
+      "command": "node",
+      "args": [
+        "./tools/db-mcp.js"
+      ]
+    }
+  }
+}

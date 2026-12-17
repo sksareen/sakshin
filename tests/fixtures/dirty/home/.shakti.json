@@ -1,0 +1,10 @@
+{
+  "trustedHosts": [
+    "api.github.com",
+    "api.mycompany.example"
+  ],
+  "ignore": [
+    "PORTS:"
+  ],
+  "bogusKey": true
+}
