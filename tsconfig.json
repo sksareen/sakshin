@@ -5,8 +5,8 @@
     "moduleResolution": "bundler",
     "strict": true,
     "esModuleInterop": true,
-    "outDir": "dist",
-    "rootDir": "."
+    "noEmit": true,
+    "types": ["node"]
   },
-  "include": ["*.ts"]
+  "include": ["*.ts", "lib/*.ts", "tests/*.ts"]
 }

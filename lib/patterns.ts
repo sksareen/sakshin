@@ -198,6 +198,8 @@ function isQuotedOrPattern(text: string, index: number, length: number): boolean
   const after = text.slice(index + length, Math.min(le, index + length + 400));
   const line = before + after;
   if (/(?:\bpattern|\bregex|RegExp|re\.compile|=~|\.test\(|\.match\(|\bgrep\b|\brg\b|\bexpect\(|\bassert)/.test(line)) return true;
+  // Inside a regex literal: /…match…/flags
+  if (/(?:^|[\s(,=:|&!])\/(?![\/*\s])[^\n]*$/.test(before) && /^[^\n]*?(?<!\\)\/[dgimsuy]{0,7}\s*(?:[,;)\].]|$)/.test(after)) return true;
   const odd = (s: string, re: RegExp) => ((s.match(re) || []).length % 2) === 1;
   if (odd(before, /(?<!\\)"/g) && /"/.test(after)) return true;
   if (odd(before, /`/g) && /`/.test(after)) return true;

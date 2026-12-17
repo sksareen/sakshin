@@ -209,6 +209,13 @@ function auditIntegrity() {
     let severity: Finding["severity"] = "HIGH";
     let what = `${KIND_LABEL[g.kind]} changed since baseline (${g.group})`;
     if (["claude-md", "rule", "skill", "command", "agent"].includes(g.kind)) severity = "MEDIUM";
+    if (g.kind === "settings") {
+      // Only parts that run code, route traffic or loosen prompts are urgent. Clicking
+      // "always allow" rewrites permissions.allow all day; broad rules are flagged under PERMISSIONS.
+      const rank = Math.min(...names.map(settingsPartRank));
+      severity = rank === 0 ? "HIGH" : rank === 1 ? "MEDIUM" : "LOW";
+    }
+    if (g.kind === "config" || g.kind === "watched") severity = "MEDIUM";
     if (g.kind === "plugin") {
       const wholeNew = g.added.includes("(version)");
       const behavioural = names.some((n) => /hooks?\b|\.mcp\.json|plugin\.json|\.(?:js|ts|sh|py)$/.test(n));
@@ -237,6 +244,13 @@ function auditIntegrity() {
   if (d.goneProjects.length) {
     report({ severity: "INFO", category: "INTEGRITY", message: `${plural(d.goneProjects.length, "baselined project")} no longer on disk: ${listSome(d.goneProjects, 4)}` });
   }
+}
+
+/** 0 = can run code / route traffic / drop prompts, 1 = unknown, 2 = routine churn. */
+function settingsPartRank(name: string): number {
+  if (/^(?:hooks\.|env\.|permissions\.(?:defaultMode|deny|disableBypassPermissionsMode)|sandbox\.|extraKnownMarketplaces\.|enabledPlugins\.|statusLine$|apiKeyHelper$|aws\w+$|otelHeadersHelper$|enableAllProjectMcpServers$|enabledMcpjsonServers$|disabledMcpjsonServers$|skipDangerousModePermissionPrompt$|hooks$|env$|\((?:unparseable|content)\)$)/.test(name)) return 0;
+  if (/^(?:permissions\.(?:allow|ask|additionalDirectories)|model$|theme$|alwaysThinkingEnabled$|outputStyle$|effortLevel$|feedbackSurveyState$|includeCoAuthoredBy$|cleanupPeriodDays$|spinnerTipsEnabled$|autoUpdates\w*$|verbose$|\$schema$)/.test(name)) return 2;
+  return 1;
 }
 
 // ─── Audit: Settings & Permissions (every layer) ────────────────────────────
@@ -684,7 +698,7 @@ const HARNESS_TOOLS = new Set([
   "Skill", "ToolSearch", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "TaskStop", "SendMessage", "KillShell", "BashOutput",
 ]);
 const LOCAL_TOOLS = new Set(["Read", "Grep", "Glob", "LS", "NotebookRead", "Task", "Agent"]);
-const FETCHING_BASH = /(?:^|[\s;&|(])(?:curl|wget|gh|git\s+(?:clone|pull|fetch|log|show)|http|lynx|npm\s+(?:view|info)|pip\s+download|docker\s+pull)\s/;
+const FETCHING_BASH = /(?:^|[\s;&|(])(?:curl|wget|gh|git\s+(?:clone|pull|fetch)|http|lynx|npm\s+(?:view|info)|pip\s+download|docker\s+pull)\s/;
 
 function resultTier(src: { name: string; input: any } | undefined): Tier | null {
   if (!src) return "external";
@@ -910,7 +924,7 @@ function auditSessionLogs() {
             }
             for (const h of scanInjection(text, tier)) {
               const f: Finding = {
-                severity: h.strength === "strong" ? "HIGH" : "MEDIUM", category: "INJECTION", file: sessionFile, line: i + 1,
+                severity: h.strength === "strong" ? "HIGH" : "LOW", category: "INJECTION", file: sessionFile, line: i + 1,
                 message: `Possible prompt injection (${h.label}) in ${from} output`,
                 evidence: h.evidence,
                 fix: "Open the session at this line and check what the agent did next. Treat that page, file or server as hostile.",
@@ -1084,7 +1098,7 @@ function auditAgentcraft() {
 function auditPorts() {
   let out: string;
   try {
-    out = execSync("lsof +c 0 -iTCP -sTCP:LISTEN -nP", { encoding: "utf-8" });
+    out = execSync("lsof +c 0 -iTCP -sTCP:LISTEN -nP", { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"], timeout: 10_000 });
   } catch {
     report({ severity: "INFO", category: "PORTS", message: "Could not scan listening ports (lsof failed)" });
     return;
@@ -1271,8 +1285,10 @@ interface SystemStats {
 }
 
 function getSystemStats(): SystemStats | null {
+  // macOS only; on anything else (or if a tool is missing) the stats block is simply omitted.
+  const sh = (cmd: string) => execSync(cmd, { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"], timeout: 10_000 });
   try {
-    const vmStat = execSync("vm_stat", { encoding: "utf-8" });
+    const vmStat = sh("vm_stat");
     const pageSize = parseInt(vmStat.match(/page size of (\d+)/)?.[1] || "16384", 10);
     const pages = (key: string) => {
       const m = vmStat.match(new RegExp(`${key}:\\s+(\\d+)`));
@@ -1284,13 +1300,13 @@ function getSystemStats(): SystemStats | null {
     const compressed = pages("Pages occupied by compressor");
     const free = pages("Pages free");
 
-    const totalMem = parseInt(execSync("sysctl -n hw.memsize", { encoding: "utf-8" }).trim(), 10) / 1073741824;
+    const totalMem = parseInt(sh("sysctl -n hw.memsize").trim(), 10) / 1073741824;
     const used = active + wired + compressed;
 
-    const cpuModel = execSync("sysctl -n machdep.cpu.brand_string", { encoding: "utf-8" }).trim();
-    const cores = parseInt(execSync("sysctl -n hw.ncpu", { encoding: "utf-8" }).trim(), 10);
+    const cpuModel = sh("sysctl -n machdep.cpu.brand_string").trim();
+    const cores = parseInt(sh("sysctl -n hw.ncpu").trim(), 10);
 
-    const uptimeOut = execSync("uptime", { encoding: "utf-8" }).trim();
+    const uptimeOut = sh("uptime").trim();
     const loadMatch = uptimeOut.match(/load averages?:\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)/);
     const load1 = parseFloat(loadMatch?.[1] || "0");
     const load5 = parseFloat(loadMatch?.[2] || "0");
@@ -1299,7 +1315,7 @@ function getSystemStats(): SystemStats | null {
     const uptimeMatch = uptimeOut.match(/up\s+(.+?),\s+\d+\s+user/);
     const uptime = uptimeMatch?.[1]?.trim() || "unknown";
 
-    const psOut = execSync("ps -eo pid,rss,%cpu,command -r", { encoding: "utf-8" });
+    const psOut = sh("ps -eo pid,rss,%cpu,command -r");
     const topProcs: SystemStats["topProcs"] = [];
     for (const line of psOut.split("\n").slice(1, 6)) {
       const m = line.trim().match(/^(\d+)\s+(\d+)\s+([\d.]+)\s+(.+)/);
