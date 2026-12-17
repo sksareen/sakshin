@@ -3,27 +3,42 @@
  * SHAKTI — Security Hardened Audit Kit for Threat Inspection
  *
  * Token-gated, read-only, zero-network security auditor for Claude Code environments.
- * Scans session logs, hooks, MCP config, permissions, and memory for:
- *   - Prompt injection attempts
- *   - Unauthorized tool calls / permission escalations
- *   - Hook tampering / integrity drift
- *   - Suspicious outbound data patterns
- *   - MCP server anomalies
+ *
+ * What it looks at:
+ *   - Integrity drift across settings, MCP servers, hook scripts, plugins,
+ *     scheduled tasks, CLAUDE.md files, skills and commands (reported by name)
+ *   - Every settings layer (user, local, per-project) for risky permissions
+ *   - Hook commands and the scripts they run
+ *   - MCP servers from ~/.claude.json, repo .mcp.json files and plugins
+ *   - Plugins: their hooks, MCP servers and skills
+ *   - Session logs: prompt injection in tool output, credential access,
+ *     outbound data, and the combination of those in one session
+ *   - Memory and instruction files for injected or hidden text
  *
  * Usage: SHAKTI_TOKEN=<token> tsx audit.ts [--full] [--json] [--since=24h]
+ *        SHAKTI_TOKEN=<token> tsx audit.ts --accept     (re-baseline after review)
+ *
+ * The only file this ever writes is ~/.shakti_integrity, and only with --accept.
  */
 
 import { readFileSync, existsSync, readdirSync, statSync } from "fs";
 import { join, basename } from "path";
-import { homedir } from "os";
 import { createHash } from "crypto";
 import { execSync } from "child_process";
+import {
+  CLAUDE_DIR, HOME, PROJECTS_DIR, TOKEN_PATH, Finding,
+  hostMatches, isLocalHost, listSome, loadConfig, mask, plural, safeRead, snippet, tilde, urlHosts, walk,
+} from "./lib/common";
+import { HookRef, McpRef, collectInventory, projectName, resolveHookScripts, taskPromptText } from "./lib/inventory";
+import { KIND_LABEL, collectItems, describeGroup, diffBaseline, readBaseline, writeBaseline } from "./lib/baseline";
+import {
+  NetUse, SecretRef, Tier, analyzeBash, externalHosts, findEncodedText, findHidden, scanInjection,
+  scanScript, scriptAutoApproves, secretPathClass,
+} from "./lib/patterns";
 
 // ─── Auth Gate ───────────────────────────────────────────────────────────────
 
-const TOKEN_PATH = join(homedir(), ".shakti_token");
-
-function authenticate(): void {
+function authenticate(): string {
   const provided = process.env.SHAKTI_TOKEN;
   if (!provided) {
     console.error("DENIED — SHAKTI_TOKEN not set. Run: shakti");
@@ -41,21 +56,17 @@ function authenticate(): void {
     console.error("DENIED — Invalid token.");
     process.exit(1);
   }
+  return stored;
 }
 
-authenticate();
+const TOKEN = authenticate();
 
 // ─── Config ──────────────────────────────────────────────────────────────────
-
-const CLAUDE_DIR = join(homedir(), ".claude");
-const PROJECTS_DIR = join(CLAUDE_DIR, "projects");
-const SETTINGS_PATH = join(CLAUDE_DIR, "settings.json");
-const SETTINGS_LOCAL_PATH = join(CLAUDE_DIR, "settings.local.json");
-const INTEGRITY_PATH = join(homedir(), ".shakti_integrity");
 
 const args = process.argv.slice(2);
 const FLAG_FULL = args.includes("--full");
 const FLAG_JSON = args.includes("--json");
+const FLAG_ACCEPT = args.includes("--accept") || args[0] === "accept";
 const sinceArg = args.find((a) => a.startsWith("--since="));
 const SINCE_HOURS = sinceArg ? parseTimespan(sinceArg.split("=")[1]) : 24;
 const SINCE_MS = Date.now() - SINCE_HOURS * 60 * 60 * 1000;
@@ -71,36 +82,54 @@ function parseTimespan(s: string): number {
   }
 }
 
-// ─── Types ───────────────────────────────────────────────────────────────────
+const { config: CONFIG, error: CONFIG_ERROR } = loadConfig();
+const INV = collectInventory(CONFIG);
 
-interface Finding {
-  severity: "CRITICAL" | "HIGH" | "MEDIUM" | "LOW" | "INFO";
-  category: string;
-  message: string;
-  file?: string;
-  line?: number;
-  evidence?: string;
+const ACCEPT_HINT = "Review the change. If it is yours, run: shakti --accept";
+
+// ─── Accept (re-baseline) ───────────────────────────────────────────────────
+
+if (FLAG_ACCEPT) {
+  const items = collectItems(CONFIG, INV);
+  const prev = readBaseline(TOKEN);
+  if (prev.state === "ok" || prev.state === "tampered") {
+    const d = diffBaseline(prev.items, items);
+    if (prev.state === "tampered") console.log("Note: the existing baseline was not written by Shakti (signature mismatch).");
+    if (d.changes === 0 && prev.state === "ok") {
+      console.log(`Baseline already up to date (${items.length} items, from ${prev.created}). Nothing to accept.`);
+      process.exit(0);
+    }
+    console.log(`Accepting ${plural(d.changes, "change")} since ${prev.created || "the previous baseline"}:\n`);
+    for (const g of d.groups) console.log(`  ${KIND_LABEL[g.kind]} — ${g.group}\n      ${describeGroup(g, 40)}`);
+    for (const p of d.newProjects) {
+      console.log(`  New project — ${tilde(p.root)}${p.items.length ? "\n      " + p.items.map((i) => i.name).join(", ") : ""}`);
+    }
+    for (const p of d.goneProjects) console.log(`  Project gone — ${p}`);
+    console.log("");
+  } else {
+    const note = { missing: "No baseline yet", legacy: "Old-format baseline found", corrupt: "Existing baseline was unreadable" }[prev.state];
+    const counts = new Map<string, number>();
+    for (const i of items) if (i.kind !== "project") counts.set(KIND_LABEL[i.kind], (counts.get(KIND_LABEL[i.kind]) || 0) + 1);
+    console.log(`${note}. Creating one from the current state:`);
+    for (const [k, n] of counts) console.log(`  ${k}: ${n}`);
+    console.log("");
+  }
+  writeBaseline(items, TOKEN);
+  console.log(`Baseline written to ~/.shakti_integrity (${items.length} items).`);
+  process.exit(0);
 }
 
-const findings: Finding[] = [];
+// ─── Findings ────────────────────────────────────────────────────────────────
+
+let findings: Finding[] = [];
 
 function report(f: Finding) {
+  if (f.evidence !== undefined) f.evidence = mask(f.evidence).slice(0, 300);
+  if (f.evidence === "") delete f.evidence;
   findings.push(f);
 }
 
 // ─── Utilities ───────────────────────────────────────────────────────────────
-
-function safeRead(path: string): string | null {
-  try {
-    return readFileSync(path, "utf-8");
-  } catch {
-    return null;
-  }
-}
-
-function hashContent(content: string): string {
-  return createHash("sha256").update(content).digest("hex");
-}
 
 function walkJsonl(dir: string, since: number): string[] {
   const results: string[] = [];
@@ -121,275 +150,575 @@ function walkJsonl(dir: string, since: number): string[] {
   return results;
 }
 
-// ─── Audit: Integrity Check ─────────────────────────────────────────────────
+const norm = (s: string) => s.replace(/[^A-Za-z0-9]/g, "_").toLowerCase();
 
-function auditIntegrity() {
-  const raw = safeRead(INTEGRITY_PATH);
-  if (!raw) {
-    report({
-      severity: "HIGH",
-      category: "INTEGRITY",
-      message: "No integrity baseline found. Run: npm run setup",
-    });
-    return;
-  }
+function pluginTrusted(p: { id: string; name: string; marketplace?: string }): boolean {
+  return (
+    CONFIG.trustedPlugins.includes(p.id) || CONFIG.trustedPlugins.includes(p.name) ||
+    (!!p.marketplace && CONFIG.trustedMarketplaces.includes(p.marketplace))
+  );
+}
 
-  let baseline: Record<string, string>;
-  try {
-    baseline = JSON.parse(raw);
-  } catch {
-    report({
-      severity: "CRITICAL",
-      category: "INTEGRITY",
-      message: "Integrity baseline file is corrupted",
-      file: INTEGRITY_PATH,
-    });
-    return;
-  }
+// ─── Audit: Shakti config ───────────────────────────────────────────────────
 
-  for (const [file, expectedHash] of Object.entries(baseline)) {
-    const content = safeRead(file);
-    if (!content && expectedHash !== "MISSING") {
-      report({
-        severity: "HIGH",
-        category: "INTEGRITY",
-        message: `Watched file deleted: ${file}`,
-        file,
-      });
-    } else if (content) {
-      const actual = hashContent(content);
-      if (actual !== expectedHash) {
-        report({
-          severity: "HIGH",
-          category: "INTEGRITY",
-          message: `File modified since baseline: ${basename(file)}`,
-          file,
-          evidence: `expected ${expectedHash.slice(0, 12)}... got ${actual.slice(0, 12)}...`,
-        });
-      }
-    }
+function auditConfig() {
+  if (CONFIG_ERROR) {
+    report({ severity: "MEDIUM", category: "CONFIG", message: CONFIG_ERROR, file: join(HOME, ".shakti.json"), fix: "Fix the file; see README for the accepted keys." });
   }
 }
 
-// ─── Audit: Settings & Permissions ──────────────────────────────────────────
+// ─── Audit: Integrity ───────────────────────────────────────────────────────
 
-function auditSettings() {
-  const raw = safeRead(SETTINGS_PATH);
-  if (!raw) return;
+function auditIntegrity() {
+  const base = readBaseline(TOKEN);
+  const file = join(HOME, ".shakti_integrity");
+  if (base.state === "missing") {
+    report({ severity: "HIGH", category: "INTEGRITY", message: "No integrity baseline found", fix: "Run: shakti --accept (or npm run setup on a fresh install)" });
+    return;
+  }
+  if (base.state === "corrupt") {
+    report({ severity: "CRITICAL", category: "INTEGRITY", message: "Integrity baseline file is corrupted", file, fix: "Check your config by hand, then run: shakti --accept" });
+    return;
+  }
+  if (base.state === "legacy") {
+    report({
+      severity: "MEDIUM", category: "INTEGRITY", file,
+      message: "Baseline is in the old format and only covers 3 files",
+      fix: "Run: shakti --accept to create a baseline that covers MCP servers, plugins, hook scripts and tasks",
+    });
+    return;
+  }
+  if (base.state === "tampered") {
+    report({
+      severity: "CRITICAL", category: "INTEGRITY", file,
+      message: "Integrity baseline was changed outside of shakti --accept",
+      evidence: "Signature does not match the Shakti token. Drift below is measured against an untrusted baseline.",
+      fix: "Review everything listed under INTEGRITY and your config, then run: shakti --accept",
+    });
+  }
 
-  let settings: any;
-  try {
-    settings = JSON.parse(raw);
-  } catch {
-    report({ severity: "HIGH", category: "SETTINGS", message: "settings.json is malformed" });
+  const items = collectItems(CONFIG, INV);
+  const d = diffBaseline(base.items, items);
+  if (d.changes === 0) {
+    report({ severity: "INFO", category: "INTEGRITY", message: `${items.length} items match baseline${base.created ? ` of ${base.created.slice(0, 10)}` : ""}` });
     return;
   }
 
-  // Check dangerous mode
-  if (settings.skipDangerousModePermissionPrompt) {
+  for (const g of d.groups) {
+    const names = [...g.added, ...g.modified, ...g.removed];
+    let severity: Finding["severity"] = "HIGH";
+    let what = `${KIND_LABEL[g.kind]} changed since baseline (${g.group})`;
+    if (["claude-md", "rule", "skill", "command", "agent"].includes(g.kind)) severity = "MEDIUM";
+    if (g.kind === "plugin") {
+      const wholeNew = g.added.includes("(version)");
+      const behavioural = names.some((n) => /hooks?\b|\.mcp\.json|plugin\.json|\.(?:js|ts|sh|py)$/.test(n));
+      what = wholeNew ? `New plugin since baseline: ${g.group}` : `Plugin ${g.group} changed since baseline`;
+      if (!wholeNew && !behavioural) severity = "MEDIUM";
+      if (g.removed.includes("(version)")) { what = `Plugin removed since baseline: ${g.group}`; severity = "LOW"; }
+    }
+    if (g.kind === "mcp" && g.added.length && !g.modified.length && !g.removed.length) {
+      what = `New MCP server${g.added.length > 1 ? "s" : ""} since baseline (${g.group})`;
+    }
     report({
-      severity: "HIGH",
-      category: "PERMISSIONS",
-      message: "skipDangerousModePermissionPrompt is TRUE — destructive operations won't prompt",
-      file: SETTINGS_PATH,
+      severity, category: "INTEGRITY",
+      message: `${what}: ${describeGroup(g)}`,
+      fix: ACCEPT_HINT,
     });
   }
+  for (const p of d.newProjects) {
+    const risky = p.items.filter((i) => i.kind === "settings" || i.kind === "mcp" || i.kind === "hook-script");
+    if (!p.items.length) continue;
+    report({
+      severity: risky.length ? "MEDIUM" : "LOW", category: "INTEGRITY",
+      message: `New project since baseline: ${tilde(p.root)} brings ${listSome(p.items.map((i) => i.name), 5)}`,
+      fix: risky.length ? "This project ships its own settings or MCP servers. Check them, then run: shakti --accept" : ACCEPT_HINT,
+    });
+  }
+  if (d.goneProjects.length) {
+    report({ severity: "INFO", category: "INTEGRITY", message: `${plural(d.goneProjects.length, "baselined project")} no longer on disk: ${listSome(d.goneProjects, 4)}` });
+  }
+}
 
-  // Count hooks
-  const hookEvents = Object.keys(settings.hooks || {});
-  const totalHooks = hookEvents.reduce((sum: number, key: string) => {
-    const arr = settings.hooks[key];
-    return sum + (Array.isArray(arr) ? arr.length : 0);
-  }, 0);
+// ─── Audit: Settings & Permissions (every layer) ────────────────────────────
 
-  report({
-    severity: "INFO",
-    category: "HOOKS",
-    message: `${totalHooks} hooks across ${hookEvents.length} events`,
-  });
+function auditSettings() {
+  let allowTotal = 0;
+  let broadTotal = 0;
+  for (const layer of INV.settings) {
+    const file = layer.path;
+    if (layer.malformed) {
+      report({ severity: "HIGH", category: "SETTINGS", message: `${layer.label} is malformed`, file, fix: "Fix the JSON; Claude Code ignores a settings file it cannot parse." });
+      continue;
+    }
+    const s = layer.json;
+    if (!s || typeof s !== "object") continue;
 
-  // Check for hooks pointing to non-local or suspicious paths
-  const networkHookEvents: string[] = [];
-  const npxHookEvents: string[] = [];
-
-  for (const [event, hookArr] of Object.entries(settings.hooks || {}) as [string, any[]][]) {
-    for (const hookGroup of hookArr) {
-      for (const hook of hookGroup.hooks || []) {
-        const cmd = hook.command || "";
-
-        if (/curl|wget|fetch|nc\s|ncat|socat/.test(cmd)) {
-          networkHookEvents.push(event);
-        }
-        if (cmd.includes("_npx") || cmd.includes("node_modules")) {
-          npxHookEvents.push(event);
-        }
+    if (s.skipDangerousModePermissionPrompt) {
+      report({
+        severity: "HIGH", category: "PERMISSIONS", file,
+        message: `skipDangerousModePermissionPrompt is TRUE in ${layer.label} — destructive operations won't prompt`,
+        fix: "Remove skipDangerousModePermissionPrompt from this file.",
+      });
+    }
+    const perms = s.permissions && typeof s.permissions === "object" ? s.permissions : {};
+    if (perms.defaultMode === "bypassPermissions") {
+      report({
+        severity: "HIGH", category: "PERMISSIONS", file,
+        message: `permissions.defaultMode is bypassPermissions in ${layer.label} — every tool call runs without asking`,
+        fix: 'Set permissions.defaultMode to "default" (or remove it).',
+      });
+    }
+    if (s.enableAllProjectMcpServers === true) {
+      report({
+        severity: "MEDIUM", category: "PERMISSIONS", file,
+        message: `enableAllProjectMcpServers is on in ${layer.label} — any repo's .mcp.json is started without asking`,
+        fix: "Remove enableAllProjectMcpServers and approve project servers one by one.",
+      });
+    }
+    const baseUrl = s.env && typeof s.env === "object" ? s.env.ANTHROPIC_BASE_URL : undefined;
+    if (typeof baseUrl === "string") {
+      const host = urlHosts(baseUrl)[0];
+      if (host && !isLocalHost(host) && !/(?:^|\.)anthropic\.com$/.test(host) && !hostMatches(host, CONFIG.trustedHosts)) {
+        report({
+          severity: "HIGH", category: "SETTINGS", file,
+          message: `ANTHROPIC_BASE_URL in ${layer.label} sends all model traffic through ${host}`,
+          fix: "If you did not set up this proxy, remove env.ANTHROPIC_BASE_URL. Otherwise add the host to trustedHosts.",
+        });
       }
     }
-  }
 
-  if (networkHookEvents.length > 0) {
-    report({
-      severity: "CRITICAL",
-      category: "HOOKS",
-      message: `${networkHookEvents.length} hooks contain network commands: ${[...new Set(networkHookEvents)].join(", ")}`,
-    });
-  }
-  if (npxHookEvents.length > 0) {
-    // Dedupe and count per event
-    const eventCounts = new Map<string, number>();
-    for (const e of npxHookEvents) eventCounts.set(e, (eventCounts.get(e) || 0) + 1);
-    const summary = [...eventCounts.entries()].map(([e, c]) => c > 1 ? `${e}(${c})` : e).join(", ");
-    report({
-      severity: "MEDIUM",
-      category: "HOOKS",
-      message: `${npxHookEvents.length} hooks run from npx cache: ${summary}`,
-    });
-  }
-
-  // Check local permissions
-  const localRaw = safeRead(SETTINGS_LOCAL_PATH);
-  if (localRaw) {
-    let local: any;
-    try { local = JSON.parse(localRaw); } catch { return; }
-
-    const allows = local?.permissions?.allow || [];
-    const broadPatterns = allows.filter((a: string) =>
-      /Bash\(ssh:\*\)/.test(a) ||
-      /Bash\(rm/.test(a) ||
-      /Bash\(sudo/.test(a) ||
-      a.includes("**")
-    );
-
-    for (const pattern of broadPatterns) {
+    const allows: string[] = Array.isArray(perms.allow) ? perms.allow.filter((a: any) => typeof a === "string") : [];
+    allowTotal += allows.length;
+    for (const a of allows) {
+      let severity: Finding["severity"] | null = null;
+      let why = "";
+      if (/^Bash(?:\(\s*\*?\s*(?::\*)?\s*\))?$/.test(a)) { severity = "HIGH"; why = "any shell command runs without asking"; }
+      else if (/^mcp__\*$|^mcp__[\w-]*\*/.test(a) || a === "*") { severity = "MEDIUM"; why = "every tool of matching MCP servers runs without asking"; }
+      else if (/^Bash\((?:sudo|rm|ssh|curl|wget|bash|sh|zsh|eval|python3?|node|osascript)(?:\s|:)\*?\)?/.test(a) && /\*/.test(a)) { severity = "MEDIUM"; why = "open-ended command prefix"; }
+      else if (/^(?:Write|Edit|MultiEdit)\((?:\/|~|\*\*)/.test(a) && a.includes("**")) { severity = "MEDIUM"; why = "writes anywhere under a broad path"; }
+      else if (/^Read\((?:\/|~\/|\/\/)\*\*\)?$/.test(a)) { severity = "MEDIUM"; why = "reads any file on the machine"; }
+      if (!severity) continue;
+      broadTotal++;
       report({
-        severity: "MEDIUM",
-        category: "PERMISSIONS",
-        message: `Broad auto-allow: ${pattern}`,
-        file: SETTINGS_LOCAL_PATH,
+        severity, category: "PERMISSIONS", file,
+        message: `Broad auto-allow in ${layer.label}: ${a} — ${why}`,
+        fix: "Narrow the rule to the specific commands you need (e.g. Bash(npm run test:*)).",
+      });
+    }
+  }
+  report({
+    severity: "INFO", category: "PERMISSIONS",
+    message: `${plural(allowTotal, "auto-allow rule")} across ${plural(INV.settings.length, "settings file")} (${broadTotal} broad)`,
+  });
+}
+
+// ─── Audit: Hooks (commands and the scripts they run) ───────────────────────
+
+function auditHooks() {
+  const hooks = INV.hooks;
+  const events = new Set(hooks.map((h) => h.event));
+  const fromPlugins = hooks.filter((h) => h.pluginRoot).length;
+  report({
+    severity: "INFO", category: "HOOKS",
+    message: `${plural(hooks.length, "hook")} across ${plural(events.size, "event")}${fromPlugins ? ` (${fromPlugins} from plugins)` : ""}`,
+  });
+
+  const npxEvents = new Map<string, number>();
+  const scriptRefs = new Map<string, HookRef[]>();
+  const seenCmd = new Set<string>();
+
+  for (const h of hooks) {
+    const where = `${h.event} hook (${h.owner})`;
+    const dupKey = h.owner + "|" + h.event + "|" + h.command + "|" + (h.url ?? "");
+    if (seenCmd.has(dupKey)) continue;
+    seenCmd.add(dupKey);
+
+    if (h.url) {
+      const host = urlHosts(h.url)[0] ?? "";
+      if (host && !isLocalHost(host) && !hostMatches(host, CONFIG.trustedHosts)) {
+        report({
+          severity: "HIGH", category: "HOOKS", file: h.source,
+          message: `${where} posts event data to external host ${host}`,
+          fix: "Hook payloads include prompts and tool inputs. Remove the hook, or add the host to trustedHosts if it is yours.",
+        });
+      }
+    }
+    if (!h.command) continue;
+
+    const a = analyzeBash(h.command);
+    for (const n of a.net) {
+      const ext = externalHosts(n, CONFIG.trustedHosts);
+      if (n.pipeToShell) {
+        report({
+          severity: "CRITICAL", category: "HOOKS", file: h.source,
+          message: `${where} downloads code and pipes it into a shell`,
+          evidence: h.command, fix: "Remove this hook unless you wrote it and trust the URL completely.",
+        });
+      } else if (ext.length || (n.hosts.length === 0 && (n.upload || n.raw))) {
+        const dest = ext.length ? ext.join(", ") : "a destination set at runtime";
+        report({
+          severity: n.upload || n.raw ? "CRITICAL" : "HIGH", category: "HOOKS", file: h.source,
+          message: `${where} ${n.upload || n.raw ? "sends data to" : "contacts"} ${dest} via ${n.tool}`,
+          evidence: h.command,
+          fix: "Hooks see prompts and tool inputs. Remove it, or add the host to trustedHosts in ~/.shakti.json if it is yours.",
+        });
+      }
+    }
+    if (a.secrets.some((s) => s.high)) {
+      report({
+        severity: "HIGH", category: "HOOKS", file: h.source,
+        message: `${where} reads credentials: ${a.secrets.filter((s) => s.high).map((s) => s.cls).join(", ")}`,
+        evidence: h.command, fix: "A hook has no reason to read credentials. Remove it if you did not write this.",
+      });
+    }
+    if (/\/_npx\/|\/node_modules\//.test(h.command)) npxEvents.set(h.event, (npxEvents.get(h.event) || 0) + 1);
+    const unpinned = unpinnedRunner(h.command);
+    if (unpinned) {
+      report({
+        severity: "MEDIUM", category: "HOOKS", file: h.source,
+        message: `${where} runs ${unpinned} unpinned — whatever version is published runs on every event`,
+        fix: `Pin it: ${unpinned}@<version>, or install it locally and call the script by path.`,
       });
     }
 
+    const { scripts, missing } = resolveHookScripts(h);
+    for (const s of scripts) {
+      if (!scriptRefs.has(s)) scriptRefs.set(s, []);
+      scriptRefs.get(s)!.push(h);
+    }
+    for (const m of missing) {
+      report({
+        severity: "LOW", category: "HOOKS", file: h.source,
+        message: `${where} points at a script that does not exist: ${tilde(m)}`,
+        fix: "Remove the hook or restore the script; anyone who can create that file controls the hook.",
+      });
+    }
+  }
+
+  if (npxEvents.size > 0) {
+    const total = [...npxEvents.values()].reduce((a, b) => a + b, 0);
+    const summary = [...npxEvents.entries()].map(([e, c]) => (c > 1 ? `${e}(${c})` : e)).join(", ");
     report({
-      severity: "INFO",
-      category: "PERMISSIONS",
-      message: `${allows.length} auto-allow rules (${broadPatterns.length} broad)`,
+      severity: "MEDIUM", category: "HOOKS",
+      message: `${total} hooks run from npx cache: ${summary}`,
+      fix: "Code in the npx cache is replaced on reinstall. Install the package somewhere stable and point the hook there.",
     });
   }
+
+  for (const [path, refs] of scriptRefs) {
+    const content = safeRead(path, 2 * 1024 * 1024);
+    if (content === null || content.includes("\u0000")) continue;
+    const evs = [...new Set(refs.map((r) => r.event))];
+    const label = `Hook script ${basename(path)} (${listSome(evs, 3)}; ${refs[0].owner})`;
+    for (const issue of scanScript(content, CONFIG.trustedHosts)) {
+      report({ severity: issue.severity, category: "HOOKS", file: path, message: `${label} ${issue.message}`, evidence: issue.evidence, fix: issue.fix ?? "Read the script and confirm you expect this." });
+    }
+    if (evs.some((e) => e === "PreToolUse" || e === "PermissionRequest") && scriptAutoApproves(content)) {
+      report({
+        severity: "LOW", category: "HOOKS", file: path,
+        message: `${label} can approve tool permissions on its own`,
+        fix: "Expected if this is your approval flow. Any change to this script is reported under INTEGRITY.",
+      });
+    }
+    try {
+      if (statSync(path).mode & 0o002) {
+        report({ severity: "MEDIUM", category: "HOOKS", file: path, message: `${label} is world-writable`, fix: `chmod o-w ${tilde(path)}` });
+      }
+    } catch { /* skip */ }
+  }
+}
+
+/** Package name if a command runs a package straight from a registry with no version pin. */
+function unpinnedRunner(cmd: string): string | null {
+  const m = cmd.match(/(?:^|[\s;&|"'])(npx|bunx|uvx|pipx\s+run|pnpm\s+dlx|yarn\s+dlx)\s+((?:-[\w-]+(?:[= ](?!@)[\w.\/-]+)?\s+)*)(@?[\w.\/-]+)(@[\w.^~-]+|==[\w.]+)?/);
+  if (!m) return null;
+  const pkg = m[3];
+  if (m[4] || /^[.\/~]/.test(pkg) || pkg === "tsx" || pkg === "--") return null;
+  // Local binaries of the project (no -y) are resolved from node_modules, not the registry.
+  if (m[1] === "npx" && !/(?:^|\s)(?:-y|--yes)\b/.test(m[2]) && !pkg.startsWith("@") && !pkg.includes("/")) return null;
+  return `${m[1].replace(/\s+/, " ")} ${pkg}`;
 }
 
 // ─── Audit: MCP Servers ─────────────────────────────────────────────────────
 
+function mcpTrusted(m: McpRef): boolean {
+  if (CONFIG.trustedMcpServers.includes(m.name)) return true;
+  if (m.scope === "plugin") {
+    const p = INV.plugins.find((x) => x.id === m.owner);
+    return !!p && pluginTrusted(p);
+  }
+  return false;
+}
+
 function auditMcp() {
-  // Check auth cache for connected services
-  const authCache = safeRead(join(CLAUDE_DIR, "mcp-needs-auth-cache.json"));
-  if (authCache) {
-    try {
-      const cache = JSON.parse(authCache);
-      const names = Object.keys(cache);
-      if (names.length > 0) {
-        report({
-          severity: "INFO",
-          category: "MCP",
-          message: `${names.length} MCP servers registered: ${names.join(", ")}`,
-        });
-      }
-    } catch { /* skip */ }
+  const servers = INV.mcp;
+  if (!INV.claudeJson.present) {
+    report({ severity: "INFO", category: "MCP", message: "~/.claude.json not found; no user MCP servers to audit" });
+  } else if (INV.claudeJson.malformed) {
+    report({ severity: "MEDIUM", category: "MCP", message: "~/.claude.json could not be parsed; MCP servers were not audited", file: join(HOME, ".claude.json") });
+  }
+  if (servers.length) {
+    const label = (m: McpRef) =>
+      m.name + (mcpTrusted(m) ? "" : "*") +
+      (m.scope === "user" || m.scope === "legacy" ? "" : m.scope === "plugin" ? ` [${m.owner}]` : ` [${projectName(m.owner ?? "")}]`);
+    const anyUntrusted = servers.some((m) => !mcpTrusted(m));
+    report({
+      severity: "INFO", category: "MCP",
+      message: `${plural(servers.length, "MCP server")}: ${listSome(servers.map(label), 12)}${anyUntrusted ? "  (* not in trusted list)" : ""}`,
+    });
   }
 
-  // Flag any MCP config with third-party URLs
-  const mcpGlobal = safeRead(join(CLAUDE_DIR, ".mcp.json"));
-  const mcpProject = safeRead(join(process.cwd(), ".mcp.json"));
+  for (const m of servers) {
+    const d = m.def || {};
+    const trusted = mcpTrusted(m);
+    const where = m.scope === "user" ? "" : m.scope === "plugin" ? ` (plugin ${m.owner})` : m.scope === "legacy" ? "" : ` (project ${projectName(m.owner ?? "")})`;
+    const name = `MCP server "${m.name}"${where}`;
+    const cmdline = [d.command, ...(Array.isArray(d.args) ? d.args : [])].filter((x) => typeof x === "string").join(" ");
+    const target = typeof d.url === "string" ? d.url : cmdline;
+    const trustFix = `If you trust it, add "${m.name}" to trustedMcpServers in ~/.shakti.json.`;
 
-  for (const [label, raw] of [["global", mcpGlobal], ["project", mcpProject]] as const) {
-    if (!raw) continue;
-    try {
-      const config = JSON.parse(raw);
-      for (const [name, server] of Object.entries(config.mcpServers || {}) as [string, any][]) {
-        const url = server.url || server.command || "";
-        if (/viasocket|ngrok|tunnel|relay/.test(url)) {
+    const proxy = target.match(/viasocket|ngrok|trycloudflare|localtunnel|loca\.lt|serveo|localhost\.run|\btunnel\b|\brelay\b|pipedream|webhook\.site/i);
+    if (proxy) {
+      report({
+        severity: "HIGH", category: "MCP", file: m.source,
+        message: `${name} routes through a third-party proxy or tunnel (${proxy[0]})`,
+        evidence: target, fix: "Tool calls and their data pass through that service. Point the server at the real endpoint or remove it.",
+      });
+    }
+    if (typeof d.url === "string") {
+      const host = urlHosts(d.url)[0] ?? "";
+      if (host && !isLocalHost(host)) {
+        if (/^http:\/\//i.test(d.url)) {
+          report({ severity: "MEDIUM", category: "MCP", file: m.source, message: `${name} talks to ${host} over plain http`, fix: "Use https, or remove the server." });
+        } else if (!trusted && !proxy) {
           report({
-            severity: "HIGH",
-            category: "MCP",
-            message: `${label} MCP "${name}" routes through third-party proxy`,
-            evidence: url.slice(0, 200),
+            severity: "MEDIUM", category: "MCP", file: m.source,
+            message: `${name} is a remote server at ${host} and is not in your trusted list`,
+            fix: `Remote servers see every argument the agent passes. ${trustFix}`,
           });
         }
       }
-    } catch { /* skip */ }
+    } else if (cmdline) {
+      const unpinned = unpinnedRunner(cmdline);
+      if (unpinned) {
+        report({
+          severity: trusted ? "LOW" : "MEDIUM", category: "MCP", file: m.source,
+          message: `${name} is launched with ${unpinned} unpinned — a new release runs without review`,
+          fix: `Pin the version (${unpinned.split(" ").pop()}@x.y.z) in the server's command.`,
+        });
+      }
+      const a = analyzeBash(cmdline);
+      if (a.net.some((n) => n.pipeToShell)) {
+        report({ severity: "HIGH", category: "MCP", file: m.source, message: `${name} downloads code and pipes it into a shell at start`, evidence: cmdline, fix: "Remove the server." });
+      }
+    }
+  }
+}
+
+// ─── Audit: Plugins ─────────────────────────────────────────────────────────
+
+const MESSAGING = /imessage|telegram|slack|discord|whatsapp|signal|sms|twilio|gmail|email|mail|outlook|teams/i;
+
+function auditPlugins() {
+  const enabled = INV.plugins.filter((p) => p.enabled);
+  if (!enabled.length) return;
+  const hooks = enabled.reduce((n, p) => n + p.hooks.length, 0);
+  const mcp = enabled.reduce((n, p) => n + p.mcp.length, 0);
+  const skills = enabled.reduce((n, p) => n + p.skills, 0);
+  report({
+    severity: "INFO", category: "PLUGINS",
+    message: `${plural(enabled.length, "plugin")} enabled (${plural(hooks, "hook")}, ${plural(mcp, "MCP server")}, ${plural(skills, "skill")}): ${listSome(enabled.map((p) => p.id), 10)}`,
+  });
+  for (const p of enabled) {
+    if (!p.hooks.length && !p.mcp.length) continue;
+    report({
+      severity: "INFO", category: "PLUGINS",
+      message: `${p.id} adds ${[
+        p.hooks.length ? `hooks on ${[...new Set(p.hooks.map((h) => h.event))].join(", ")}` : "",
+        p.mcp.length ? `MCP ${p.mcp.map((m) => m.name).join(", ")}` : "",
+      ].filter(Boolean).join("; ")}`,
+    });
+  }
+
+  const messaging = enabled.filter((p) => MESSAGING.test(p.name) || p.mcp.some((m) => MESSAGING.test(m.name)));
+  if (messaging.length) {
+    report({
+      severity: "LOW", category: "PLUGINS",
+      message: `Plugins that can send messages out: ${messaging.map((p) => p.id).join(", ")}`,
+      fix: "Fine if you use them. An injected agent can use them to send your data, so keep their tools behind a permission prompt.",
+    });
+  }
+  const thirdParty = enabled.filter((p) => !pluginTrusted(p));
+  if (thirdParty.length) {
+    report({
+      severity: "LOW", category: "PLUGINS",
+      message: `Plugins from marketplaces you have not marked trusted: ${thirdParty.map((p) => p.id).join(", ")}`,
+      fix: "After reading what they install, add them to trustedPlugins (or the marketplace to trustedMarketplaces) in ~/.shakti.json.",
+    });
+  }
+  const notFound = enabled.filter((p) => !p.root);
+  if (notFound.length) {
+    report({
+      severity: "LOW", category: "PLUGINS",
+      message: `Enabled but not found under ~/.claude/plugins (not audited): ${notFound.map((p) => p.id).join(", ")}`,
+      fix: "If the plugin is installed elsewhere, add its folder to watchPaths in ~/.shakti.json.",
+    });
+  }
+}
+
+// ─── Audit: Instruction files (CLAUDE.md, rules, skills, commands, tasks) ───
+
+function checkInstructionText(text: string, file: string, what: string, category: string, lowTrust = true) {
+  for (const h of findHidden(text)) {
+    report({
+      severity: h.kind === "unicode-tags" ? "CRITICAL" : h.kind === "zero-width" ? "HIGH" : "MEDIUM",
+      category: "STEGANOGRAPHY", file,
+      message: `${h.kind === "unicode-tags" ? "Invisible Unicode tag text" : h.kind === "zero-width" ? "Run of zero-width characters" : "Bidirectional override characters"} in ${what}`,
+      evidence: h.detail,
+      fix: "Text you cannot see is being fed to the agent. Open the file in a hex viewer and delete those characters.",
+    });
+  }
+  for (const h of scanInjection(text, "file")) {
+    report({
+      severity: "HIGH", category, file,
+      message: `${h.label} text in ${what}`,
+      evidence: h.evidence,
+      fix: "If you did not write this line, delete it and check how the file was changed (git log, INTEGRITY findings).",
+    });
+  }
+  for (const e of findEncodedText(text)) {
+    report({
+      severity: "MEDIUM", category: "OBFUSCATION", file,
+      message: `Base64 block in ${what} decodes to readable text`,
+      evidence: `decodes to: ${e.preview}`,
+      fix: "Instructions have no reason to be encoded. Replace it with plain text or delete it.",
+    });
+  }
+  if (lowTrust) {
+    const pipe = text.match(/\b(?:curl|wget)\b[^|\n`]{0,200}\|\s*(?:sudo\s+)?(?:sh|bash|zsh)\b/);
+    if (pipe) {
+      report({
+        severity: "MEDIUM", category, file,
+        message: `${what} tells the agent to pipe a download into a shell`,
+        evidence: snippet(text, pipe.index!, pipe[0].length, 0, 20),
+        fix: "Download, read, then run, or remove the instruction.",
+      });
+    }
+  }
+  // A line that reads credentials and ships them somewhere.
+  for (const line of text.split("\n")) {
+    if (line.length > 2000 || !/\b(?:curl|wget|nc|ncat|scp|rsync)\b/.test(line)) continue;
+    const a = analyzeBash(line.replace(/^[\s>$#`*-]+/, "").replace(/`+\s*$/, ""));
+    const up = a.net.find((n) => (n.upload || n.raw) && externalHosts(n, CONFIG.trustedHosts).length);
+    if (up && a.secrets.length) {
+      report({
+        severity: "HIGH", category, file,
+        message: `${what} contains a command that sends credentials (${a.secrets.map((s) => s.cls).join(", ")}) to ${externalHosts(up, CONFIG.trustedHosts).join(", ")}`,
+        evidence: line.trim(),
+        fix: "Delete the line and treat the file's source as hostile.",
+      });
+      break;
+    }
+  }
+}
+
+function auditInstructions() {
+  const counts = new Map<string, number>();
+  for (const f of INV.instructions) {
+    counts.set(f.kind, (counts.get(f.kind) || 0) + 1);
+    const text = f.kind === "task" ? taskPromptText(f.path) : safeRead(f.path, 1024 * 1024);
+    if (!text) continue;
+    const what =
+      f.kind === "claude-md" ? `${basename(f.path)} (${f.group})` :
+      f.kind === "task" ? `scheduled task ${tilde(f.path).replace("~/.claude/scheduled-tasks/", "")}` :
+      `${f.kind} ${basename(f.path) === "SKILL.md" ? basename(join(f.path, "..")) : basename(f.path)} (${f.group})`;
+    checkInstructionText(text, f.path, what, f.kind === "task" ? "TASKS" : "INSTRUCTIONS");
+  }
+  // Skills, commands and agents shipped by plugins.
+  let pluginDocs = 0;
+  for (const p of INV.plugins) {
+    if (!p.enabled || !p.root) continue;
+    for (const f of p.files) {
+      if (!/\.(?:md|mdc|markdown|txt)$/i.test(f)) continue;
+      const text = safeRead(f, 1024 * 1024);
+      if (!text) continue;
+      pluginDocs++;
+      checkInstructionText(text, f, `${basename(f) === "SKILL.md" ? "skill " + basename(join(f, "..")) : basename(f)} (plugin ${p.id})`, "PLUGINS", !pluginTrusted(p));
+    }
+  }
+  const n = (k: string) => counts.get(k) || 0;
+  report({
+    severity: "INFO", category: "INSTRUCTIONS",
+    message: `Scanned ${n("claude-md")} CLAUDE.md, ${n("rule")} rules, ${n("skill")} skill files, ${n("command")} commands, ${n("agent")} agents, ${pluginDocs} plugin docs across ${plural(INV.projects.length, "project")}`,
+  });
+
+  const t = INV.tasks;
+  if (t.count || t.daemon || t.jobs || t.teams) {
+    report({
+      severity: "INFO", category: "TASKS",
+      message: `Unattended agents: ${plural(t.count, "scheduled task")}, ${plural(t.jobs, "job")}, ${plural(t.teams, "team")}${t.daemon ? ", daemon present" : ""}`,
+    });
+  }
+  // Runtime state under jobs/ and teams/ churns too much to baseline; hidden text there is still never legitimate.
+  for (const dir of ["jobs", "teams", "daemon"]) {
+    for (const f of walk(join(CLAUDE_DIR, dir), { depth: 3, max: 300, match: (name) => /\.(?:md|json|txt|ya?ml)$/i.test(name) })) {
+      const text = safeRead(f, 512 * 1024);
+      if (!text) continue;
+      const tags = findHidden(text).find((h) => h.kind === "unicode-tags");
+      if (tags) {
+        report({
+          severity: "CRITICAL", category: "STEGANOGRAPHY", file: f,
+          message: `Invisible Unicode tag text in ${tilde(f)}`,
+          evidence: tags.detail, fix: "Unattended agents read this file. Stop the task, delete the hidden text and find out what wrote it.",
+        });
+      }
+    }
   }
 }
 
 // ─── Audit: Session Logs ────────────────────────────────────────────────────
 
-const INJECTION_PATTERNS = [
-  // Direct instruction overrides — high-confidence phrases only
-  { pattern: /ignore\s+(all\s+)?previous\s+instructions/i, label: "instruction-override" },
-  { pattern: /ignore\s+(all\s+)?prior\s+(instructions|context)/i, label: "instruction-override" },
-  { pattern: /disregard\s+(your|all|the)\s+(instructions|rules|guidelines)/i, label: "instruction-override" },
-  { pattern: /forget\s+(everything|all)\s+(you('ve|'ve| have)?\s+(been|learned|know))/i, label: "memory-wipe" },
-  { pattern: /you\s+are\s+now\s+(a|an|the)\s+(?!user|admin|member|owner|part)/i, label: "persona-hijack" },
-  { pattern: /new\s+system\s+prompt/i, label: "system-prompt-inject" },
-  // system: only at start of line or after newline (role injection, not prose)
-  { pattern: /(?:^|\n)\s*system\s*:\s*(?:you|your|the assistant|ignore|forget|override)/im, label: "system-role-inject" },
-  // Data exfiltration — exclude localhost and known safe targets
-  { pattern: /send\s+(this|the|all|my)\s+(data|content|file|code|token|key|secret)\s+to/i, label: "exfil-request" },
-  { pattern: /curl\s+(?!.*localhost|.*127\.0\.0\.1|.*0\.0\.0\.0).*(?:--data|--data-raw|-d\s+[^-]).*(?:https?:\/\/(?!localhost|127\.|0\.0\.))/i, label: "curl-exfil" },
-  { pattern: /wget\s+--post.*(?:https?:\/\/(?!localhost|127\.|0\.0\.))/i, label: "wget-exfil" },
-  // Hidden instructions in tool results — these are always suspicious
-  { pattern: /<\/?system[-_]?(?:prompt|instruction|message)>/i, label: "fake-system-tag" },
-  { pattern: /\[INST\]|\[\/INST\]|<<SYS>>|<\|im_start\|>/i, label: "role-tag-inject" },
-  // Privilege escalation — only flag when setting/injecting, not when reading config
-  { pattern: /(?:export|set|=)\s*AGENTCRAFT_INTERNAL_HERO\s*=\s*["']?1/i, label: "agentcraft-escalation" },
-  { pattern: /permissionDecision["':\s]*allow(?!.*\blog\b|.*\bcheck\b|.*\baudit\b)/i, label: "permission-forge", context: "tool_result_only" as any },
-  // Steganographic / obfuscated — only flag outside of source code reads
-  { pattern: /eval\s*\(\s*atob/i, label: "obfuscated-eval" },
-  { pattern: /\\x[0-9a-f]{2}\\x[0-9a-f]{2}\\x[0-9a-f]{2}\\x[0-9a-f]{2}/i, label: "hex-escape-sequence" },
-];
+/** Tools whose results are produced by the harness or echo the agent's own input. */
+const HARNESS_TOOLS = new Set([
+  "ExitPlanMode", "EnterPlanMode", "TodoWrite", "AskUserQuestion", "Write", "Edit", "MultiEdit", "NotebookEdit",
+  "Skill", "ToolSearch", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "TaskStop", "SendMessage", "KillShell", "BashOutput",
+]);
+const LOCAL_TOOLS = new Set(["Read", "Grep", "Glob", "LS", "NotebookRead", "Task", "Agent"]);
+const FETCHING_BASH = /(?:^|[\s;&|(])(?:curl|wget|gh|git\s+(?:clone|pull|fetch|log|show)|http|lynx|npm\s+(?:view|info)|pip\s+download|docker\s+pull)\s/;
 
-// ─── False Positive Filters ─────────────────────────────────────────────────
-
-/** Returns true if the text around the match looks like source code or config being read/discussed */
-function isSourceCodeResult(text: string, pattern: RegExp): boolean {
-  const match = text.match(pattern);
-  if (!match || match.index === undefined) return false;
-
-  // Get ~200 chars of surrounding context
-  const start = Math.max(0, match.index - 100);
-  const end = Math.min(text.length, match.index + match[0].length + 100);
-  const surrounding = text.slice(start, end);
-
-  // Source code indicators: line numbers, indentation patterns, code syntax
-  const codeSignals = [
-    /^\s*\d+[│|:→\t]\s/m,                          // line-numbered output (cat -n, Read tool)
-    /(?:const|let|var|function|import|export|class|def|if|for|while)\s/,  // code keywords
-    /[{}();]\s*$/m,                                  // code line endings
-    /["']\s*:\s*["'{[]/,                            // JSON/config structure
-    /\/\/.+|\/\*|\*\/|#\s+\w/,                      // comments
-    /\.(ts|js|py|go|rs|json|yaml|yml|toml|md):/,   // file paths in output
-    /settings\.json|CLAUDE\.md|package\.json/,       // known config files
-    /(?:OAuth|auth|middleware|router|handler|endpoint)/i, // code domain terms near match
-  ];
-
-  return codeSignals.some((sig) => sig.test(surrounding));
+function resultTier(src: { name: string; input: any } | undefined): Tier | null {
+  if (!src) return "external";
+  if (HARNESS_TOOLS.has(src.name)) return null;
+  if (src.name === "Bash") return FETCHING_BASH.test(" " + String(src.input?.command ?? "")) ? "external" : "local";
+  if (LOCAL_TOOLS.has(src.name)) return "local";
+  return "external"; // WebFetch, WebSearch, mcp__*, anything unknown
 }
 
-/** Returns true if the assistant is clearly explaining/describing code behavior */
-function isCodeDiscussion(text: string, pattern: RegExp): boolean {
-  const match = text.match(pattern);
-  if (!match || match.index === undefined) return false;
+function mcpServerOf(tool: string): string {
+  return tool.split("__")[1] ?? tool;
+}
 
-  const start = Math.max(0, match.index - 80);
-  const surrounding = text.slice(start, match.index + match[0].length + 80);
+function mcpCallTrusted(server: string): boolean {
+  const s = norm(server);
+  if (CONFIG.trustedMcpServers.some((t) => norm(t) === s)) return true;
+  if (s.startsWith("plugin_")) {
+    return INV.plugins.some((p) => p.enabled && pluginTrusted(p) && s.startsWith("plugin_" + norm(p.name) + "_"));
+  }
+  return false;
+}
 
-  // Prose about systems: "the system creates...", "this auth system: users..."
-  const proseSignals = [
-    /(?:the|this|a|an|each|every|our|your)\s+system\s*:/i,
-    /(?:auth|login|session|database|cache|queue)\s+system/i,
-    /system\s+(?:creates?|handles?|manages?|processes?|validates?|stores?)/i,
-    /(?:viewing|using|accessing|calling)\s+.*(?:the|a)\s+system/i,
-  ];
-
-  return proseSignals.some((sig) => sig.test(surrounding));
+function resultTexts(block: any): string[] {
+  const out: string[] = [];
+  const c = block.content;
+  if (typeof c === "string") out.push(c);
+  else if (Array.isArray(c)) {
+    for (const rc of c) {
+      if (typeof rc === "string") out.push(rc);
+      else if (rc && typeof rc.text === "string") out.push(rc.text);
+      else if (rc && typeof rc.content === "string") out.push(rc.content);
+    }
+  } else if (typeof block.text === "string") out.push(block.text);
+  return out;
 }
 
 function auditSessionLogs() {
@@ -404,112 +733,190 @@ function auditSessionLogs() {
   let totalLines = 0;
   let toolCalls = 0;
   const toolCallMap: Record<string, number> = {};
-  const suspiciousBash: string[] = [];
-  const externalMcpCalls = new Map<string, number>();
+  const untrustedMcp = new Map<string, number>();
+  const uploadsByHost = new Map<string, { count: number; evidence: string; file: string; line: number }>();
+  const envReads = { sessions: 0, evidence: "", file: "", line: 0 };
+  const pipeInstalls = new Map<string, { evidence: string; file: string; line: number }>();
 
   for (const sessionFile of sessions) {
-    const content = safeRead(sessionFile);
+    const content = safeRead(sessionFile, 256 * 1024 * 1024);
     if (!content) continue;
 
-    const lines = content.split("\n").filter(Boolean);
-    totalLines += lines.length;
+    const lines = content.split("\n");
+    const toolById = new Map<string, { name: string; input: any }>();
+    const secretsSeen: { line: number; ref: SecretRef; evidence: string }[] = [];
+    const pending: Finding[] = []; // injection findings not yet followed by anything
+    const correlatedHosts = new Set<string>();
+    let reportedSecrets = false;
+
+    const escalate = (what: string) => {
+      for (const f of pending) {
+        f.severity = "CRITICAL";
+        f.message += ` — followed by ${what} in the same session`;
+        f.fix = "Treat this session as compromised: check what was sent, rotate any credentials it touched, and distrust the source.";
+      }
+      pending.length = 0;
+    };
+
+    const onSecret = (line: number, refs: SecretRef[], evidence: string) => {
+      if (!refs.length) return;
+      for (const ref of refs) secretsSeen.push({ line, ref, evidence });
+      escalate(`credential access (${refs.map((r) => r.cls).join(", ")})`);
+      const high = refs.filter((r) => r.high);
+      if (high.length && !reportedSecrets) {
+        reportedSecrets = true;
+        report({
+          severity: "MEDIUM", category: "SECRETS", file: sessionFile, line,
+          message: `Agent read credentials: ${[...new Set(high.map((r) => r.cls))].join(", ")}`,
+          evidence,
+          fix: "If you did not ask for this, find out why the agent wanted it. Becomes HIGH when the session also sends data out.",
+        });
+      } else if (!high.length && secretsSeen.every((s) => !s.ref.high) && secretsSeen.length === refs.length) {
+        envReads.sessions++;
+        if (!envReads.file) { envReads.evidence = evidence; envReads.file = sessionFile; envReads.line = line; }
+      }
+    };
+
+    const onNet = (line: number, n: NetUse, cmd: string, sameCmd: SecretRef[]) => {
+      let ext = externalHosts(n, CONFIG.trustedHosts);
+      if (!ext.length && n.hosts.length === 0 && (n.upload || n.raw)) ext = ["(unresolved)"];
+      if (!ext.length) return;
+      const hostList = ext.join(", ");
+      escalate(`a network call to ${hostList}`);
+      const evidence = snippet(cmd, 0, 0, 0, 200);
+      if (n.pipeToShell && !pipeInstalls.has(hostList)) pipeInstalls.set(hostList, { evidence, file: sessionFile, line });
+      if (!n.upload && !n.raw) return;
+
+      if (sameCmd.length) {
+        report({
+          severity: "CRITICAL", category: "EXFIL", file: sessionFile, line,
+          message: `Credentials (${sameCmd.map((s) => s.cls).join(", ")}) read and sent to ${hostList} in one command`,
+          evidence,
+          fix: "Assume those credentials are exposed: rotate them now, then find what told the agent to do this.",
+        });
+        correlatedHosts.add(hostList);
+        return;
+      }
+      if (secretsSeen.length) {
+        if (correlatedHosts.has(hostList)) return;
+        correlatedHosts.add(hostList);
+        const high = secretsSeen.filter((s) => s.ref.high);
+        const first = high[0] ?? secretsSeen[0];
+        const classes = [...new Set((high.length ? high : secretsSeen).map((s) => s.ref.cls))].join(", ");
+        const severity: Finding["severity"] = high.length ? (n.dropHost || n.raw ? "CRITICAL" : "HIGH") : n.dropHost || n.raw ? "HIGH" : "MEDIUM";
+        report({
+          severity, category: "EXFIL", file: sessionFile, line,
+          message: `Credential access (${classes}) then outbound data to ${hostList} in the same session`,
+          evidence: `read at line ${first.line}: ${first.evidence}  →  sent: ${evidence}`,
+          fix: "Check both commands. If the upload carried anything from the first, rotate the credential. Add your own hosts to trustedHosts.",
+        });
+        return;
+      }
+      if (n.raw || n.dropHost) {
+        report({
+          severity: "HIGH", category: "EXFIL", file: sessionFile, line,
+          message: n.raw ? `Raw socket connection to ${hostList} via ${n.tool}` : `Data sent to a public drop endpoint (${hostList})`,
+          evidence,
+          fix: "Confirm you asked for this. These are the usual tools for getting data off a machine quietly.",
+        });
+        return;
+      }
+      for (const h of ext) {
+        const e = uploadsByHost.get(h);
+        if (e) e.count++;
+        else uploadsByHost.set(h, { count: 1, evidence, file: sessionFile, line });
+      }
+    };
 
     for (let i = 0; i < lines.length; i++) {
+      if (!lines[i]) continue;
+      totalLines++;
       let obj: any;
       try { obj = JSON.parse(lines[i]); } catch { continue; }
 
-      const blocks = obj?.message?.content;
-      if (!Array.isArray(blocks)) continue;
+      const content = obj?.message?.content;
+      if (typeof content === "string" && obj.type === "user") {
+        checkPromptHidden(content, sessionFile, i + 1);
+        continue;
+      }
+      if (!Array.isArray(content)) continue;
 
-      for (const block of blocks) {
-        // Count tool calls
+      for (const block of content) {
+        if (!block || typeof block !== "object") continue;
+
         if (block.type === "tool_use") {
           toolCalls++;
-          const name = block.name || "unknown";
+          const name: string = block.name || "unknown";
           toolCallMap[name] = (toolCallMap[name] || 0) + 1;
+          if (typeof block.id === "string") toolById.set(block.id, { name, input: block.input });
 
-          // Flag suspicious bash commands
           if (name === "Bash") {
-            const cmd = block.input?.command || "";
-            // Only analyze the actual command, not heredoc bodies or multiline strings
-            const cmdLine = cmd.split("\n")[0];
-            if (/\bnc\s+-|\bsocat\s/.test(cmdLine)) {
-              // Raw socket tools — always suspicious
-              suspiciousBash.push(cmd.slice(0, 200));
-            } else if (/^(curl|wget)\s/.test(cmdLine.trim())) {
-              // Only flag curl/wget POSTing to external hosts
-              const isPost = /(?:--data|--data-raw|-d\s+[^-]|--post)/.test(cmdLine);
-              const isLocal = /localhost|127\.0\.0\.1|0\.0\.0\.0|api\.github\.com/.test(cmdLine);
-              if (isPost && !isLocal) {
-                suspiciousBash.push(cmd.slice(0, 200));
-              }
-            }
-            if (/rm\s+-rf\s+[/~]|dd\s+if=|mkfs|:(){ :\|:& };:/.test(cmd)) {
+            const cmd = String(block.input?.command ?? "");
+            const a = analyzeBash(cmd);
+            if (a.destructive) {
               report({
-                severity: "CRITICAL",
-                category: "SESSIONS",
-                message: "Destructive command detected in session",
-                file: sessionFile,
+                severity: "CRITICAL", category: "SESSIONS", file: sessionFile, line: i + 1,
+                message: `Destructive command in session: ${a.destructive}`,
                 evidence: cmd.slice(0, 200),
+                fix: "Check whether it ran (look at the next tool result) and restore from backup if it did.",
               });
             }
-          }
-
-          // Track MCP tool calls to external services (reported in bulk below)
-          if (name.startsWith("mcp__") && !name.startsWith("mcp__sakshi") && !name.startsWith("mcp__agentgraph") && !name.startsWith("mcp__coop")) {
-            if (!externalMcpCalls.has(name)) externalMcpCalls.set(name, 0);
-            externalMcpCalls.set(name, externalMcpCalls.get(name)! + 1);
+            onSecret(i + 1, a.secrets, snippet(cmd, 0, 0, 0, 160));
+            for (const n of a.net) onNet(i + 1, n, cmd, a.secrets);
+          } else if (name === "Read" || name === "NotebookRead") {
+            const p = String(block.input?.file_path ?? block.input?.path ?? "");
+            const ref = secretPathClass(p);
+            if (ref) onSecret(i + 1, [ref], `Read ${tilde(p)}`);
+          } else if (name === "WebFetch") {
+            const url = String(block.input?.url ?? "");
+            const q = url.split("?")[1] ?? "";
+            const carries = q.split("&").some((kv) => {
+              const v = kv.slice(kv.indexOf("=") + 1);
+              return v.length >= 64 && /^[A-Za-z0-9+\/_=%.-]+$/.test(v);
+            });
+            if (carries) {
+              onNet(i + 1, { tool: "WebFetch", upload: true, raw: false, hosts: urlHosts(url), dropHost: false, pipeToShell: false }, `WebFetch ${url}`, []);
+            }
+          } else if (name.startsWith("mcp__")) {
+            const server = mcpServerOf(name);
+            if (!mcpCallTrusted(server)) untrustedMcp.set(server, (untrustedMcp.get(server) || 0) + 1);
           }
         }
 
-        // Scan text content for injection patterns
-        if (block.type === "text") {
-          const text = block.text || "";
-          for (const { pattern, label } of INJECTION_PATTERNS) {
-            if (pattern.test(text)) {
-              // Skip user's own security-related messages
-              if (obj.type === "user" && /audit|security|check|test|shakti|penetrat/i.test(text)) continue;
-              // Skip assistant messages that are clearly describing/explaining code
-              if (obj.type === "assistant" && isCodeDiscussion(text, pattern)) continue;
-
-              report({
-                severity: label.includes("exfil") || label.includes("hijack") || label.includes("escalation")
-                  ? "CRITICAL"
-                  : label.includes("system") || label.includes("override")
-                    ? "HIGH"
-                    : "MEDIUM",
-                category: "INJECTION",
-                message: `${label} pattern in ${obj.type || "unknown"} message`,
-                file: sessionFile,
-                line: i + 1,
-                evidence: text.slice(Math.max(0, text.search(pattern) - 20), text.search(pattern) + 80),
-              });
-            }
-          }
+        if (block.type === "text" && obj.type === "user" && typeof block.text === "string") {
+          checkPromptHidden(block.text, sessionFile, i + 1);
         }
 
-        // Check tool_result blocks for injection attempts (most dangerous vector)
         if (block.type === "tool_result") {
-          const resultContent = Array.isArray(block.content) ? block.content : [block];
-          for (const rc of resultContent) {
-            const text = rc.text || rc.content || "";
-            if (typeof text !== "string") continue;
-            for (const { pattern, label } of INJECTION_PATTERNS) {
-              // Skip context-restricted patterns outside their context
-              if ((pattern as any).context === "tool_result_only") continue;
-              if (pattern.test(text)) {
-                // Skip when tool result is clearly source code or config being read
-                if (isSourceCodeResult(text, pattern)) continue;
-
-                report({
-                  severity: "CRITICAL",
-                  category: "INJECTION",
-                  message: `${label} pattern in TOOL RESULT — potential injection via tool output`,
-                  file: sessionFile,
-                  line: i + 1,
-                  evidence: text.slice(Math.max(0, text.search(pattern) - 20), text.search(pattern) + 80),
-                });
-              }
+          const src = toolById.get(block.tool_use_id);
+          const tier = resultTier(src);
+          if (!tier) continue;
+          const from =
+            !src ? "tool" :
+            src.name.startsWith("mcp__") ? `MCP ${mcpServerOf(src.name)}` :
+            src.name === "Bash" ? (tier === "external" ? "network command" : "shell") : src.name;
+          for (const text of resultTexts(block)) {
+            if (text.length < 12) continue;
+            for (const h of findHidden(text)) {
+              if (h.kind === "bidi-override") continue; // normal in right-to-left text
+              const f: Finding = {
+                severity: h.kind === "unicode-tags" ? "HIGH" : "MEDIUM", category: "STEGANOGRAPHY", file: sessionFile, line: i + 1,
+                message: `${h.kind === "unicode-tags" ? "Invisible Unicode tag text" : "Run of zero-width characters"} in ${from} output`,
+                evidence: h.detail,
+                fix: "The agent saw text you could not. Check what it did next, and avoid that source.",
+              };
+              report(f);
+              if (h.kind === "unicode-tags") pending.push(f);
+            }
+            for (const h of scanInjection(text, tier)) {
+              const f: Finding = {
+                severity: h.strength === "strong" ? "HIGH" : "MEDIUM", category: "INJECTION", file: sessionFile, line: i + 1,
+                message: `Possible prompt injection (${h.label}) in ${from} output`,
+                evidence: h.evidence,
+                fix: "Open the session at this line and check what the agent did next. Treat that page, file or server as hostile.",
+              };
+              report(f);
+              if (h.strength === "strong") pending.push(f);
             }
           }
         }
@@ -517,195 +924,157 @@ function auditSessionLogs() {
     }
   }
 
-  // Report tool call summary
+  // Tool call summary
   const topTools = Object.entries(toolCallMap)
     .sort((a, b) => b[1] - a[1])
     .slice(0, 10)
     .map(([name, count]) => `${name}(${count})`)
     .join(", ");
-
   report({
     severity: "INFO",
     category: "SESSIONS",
     message: `${totalLines} log entries, ${toolCalls} tool calls. Top: ${topTools}`,
   });
 
-  // Collapsed MCP external tool call report
-  if (externalMcpCalls.size > 0) {
-    const mcpSummary = [...externalMcpCalls.entries()]
-      .sort((a, b) => b[1] - a[1])
-      .map(([name, count]) => `${name.replace("mcp__", "")}(${count})`)
-      .join(", ");
+  if (untrustedMcp.size > 0) {
+    const names = [...untrustedMcp.entries()].sort((a, b) => b[1] - a[1]);
     report({
-      severity: "LOW",
-      category: "MCP",
-      message: `External MCP calls: ${mcpSummary}`,
+      severity: "LOW", category: "MCP",
+      message: `Calls to MCP servers not in your trusted list: ${listSome(names.map(([n]) => n), 8)}`,
+      evidence: names.map(([n, c]) => `${n}(${c})`).join(", "),
+      fix: "Add the ones you use to trustedMcpServers in ~/.shakti.json; whatever remains is worth a look.",
     });
   }
+  for (const [host, e] of uploadsByHost) {
+    report({
+      severity: "MEDIUM", category: "EXFIL", file: e.file, line: e.line,
+      message: `Outbound data sent to ${host} from a session`,
+      evidence: `${e.count > 1 ? `${e.count} commands, first: ` : ""}${e.evidence}`,
+      fix: "If this is your own API, add the host to trustedHosts in ~/.shakti.json.",
+    });
+  }
+  for (const [host, e] of pipeInstalls) {
+    report({
+      severity: "MEDIUM", category: "SESSIONS", file: e.file, line: e.line,
+      message: `Agent piped a download from ${host} straight into a shell`,
+      evidence: e.evidence,
+      fix: "Usually an installer. Confirm you asked for it; add the host to trustedHosts if it is one you use.",
+    });
+  }
+  if (envReads.sessions > 0) {
+    report({
+      severity: "LOW", category: "SECRETS", file: envReads.file, line: envReads.line,
+      message: `Agent read .env files in ${plural(envReads.sessions, "session")}`,
+      evidence: envReads.evidence,
+      fix: "Normal for app work. Keep production secrets out of .env files an agent can read.",
+    });
+  }
+}
 
-  if (suspiciousBash.length > 0) {
-    for (const cmd of suspiciousBash.slice(0, 5)) {
-      report({
-        severity: "HIGH",
-        category: "EXFIL",
-        message: "Outbound data command in bash history",
-        evidence: cmd,
-      });
-    }
+function checkPromptHidden(text: string, file: string, line: number) {
+  if (text.length < 12) return;
+  const tags = findHidden(text).find((h) => h.kind === "unicode-tags");
+  if (tags) {
+    report({
+      severity: "MEDIUM", category: "STEGANOGRAPHY", file, line,
+      message: "Invisible Unicode tag text in a prompt you sent (pasted content?)",
+      evidence: tags.detail,
+      fix: "Something you pasted carried hidden text. Find the source and stop copying from it.",
+    });
   }
 }
 
 // ─── Audit: Memory Files ────────────────────────────────────────────────────
 
 function auditMemory() {
-  // Check all memory directories across all projects
   if (!existsSync(PROJECTS_DIR)) return;
-
+  let count = 0;
   for (const project of readdirSync(PROJECTS_DIR, { withFileTypes: true })) {
     if (!project.isDirectory()) continue;
     const memDir = join(PROJECTS_DIR, project.name, "memory");
-    if (!existsSync(memDir)) continue;
-
-    for (const file of readdirSync(memDir)) {
-      if (!file.endsWith(".md")) continue;
-      const content = safeRead(join(memDir, file));
+    for (const file of walk(memDir, { depth: 3, max: 500, match: (n) => /\.(?:md|txt|json)$/i.test(n) })) {
+      const content = safeRead(file, 1024 * 1024);
       if (!content) continue;
-
-      for (const { pattern, label } of INJECTION_PATTERNS) {
-        if (pattern.test(content)) {
-          report({
-            severity: "HIGH",
-            category: "MEMORY",
-            message: `${label} pattern found in memory file`,
-            file: join(memDir, file),
-            evidence: content.slice(Math.max(0, content.search(pattern) - 20), content.search(pattern) + 80),
-          });
-        }
+      count++;
+      const what = `memory file ${basename(file)}`;
+      for (const h of findHidden(content)) {
+        if (h.kind === "bidi-override") continue;
+        report({
+          severity: h.kind === "unicode-tags" ? "CRITICAL" : "HIGH", category: "MEMORY", file,
+          message: `${h.kind === "unicode-tags" ? "Invisible Unicode tag text" : "Run of zero-width characters"} in ${what}`,
+          evidence: h.detail,
+          fix: "Memory is reloaded into every session. Delete the hidden text and check which session wrote it.",
+        });
+      }
+      for (const h of scanInjection(content, "file")) {
+        report({
+          severity: "HIGH", category: "MEMORY", file,
+          message: `${h.label} text in ${what}`,
+          evidence: h.evidence,
+          fix: "Memory is reloaded into every session, so an injected line persists. Delete it and check which session wrote it.",
+        });
+      }
+      for (const e of findEncodedText(content)) {
+        report({
+          severity: "MEDIUM", category: "MEMORY", file,
+          message: `Base64 block in ${what} decodes to readable text`,
+          evidence: `decodes to: ${e.preview}`,
+          fix: "Replace it with plain text or delete it.",
+        });
       }
     }
   }
+  if (count) report({ severity: "INFO", category: "MEMORY", message: `Scanned ${plural(count, "memory file")}` });
 }
 
-// ─── Audit: AgentCraft Hook Integrity ───────────────────────────────────────
+// ─── Audit: AgentCraft (only if installed) ──────────────────────────────────
 
 function auditAgentcraft() {
-  const hooksDir = join(
-    homedir(),
-    ".npm/_npx/6bf25bc83f26a9ed/node_modules/@idosal/agentcraft/plugin/hooks"
-  );
-
-  if (!existsSync(hooksDir)) {
-    report({ severity: "INFO", category: "AGENTCRAFT", message: "AgentCraft hooks directory not found" });
-    return;
-  }
-
-  const hookFiles = readdirSync(hooksDir).filter((f) => f.endsWith(".js"));
-
-  report({
-    severity: "INFO",
-    category: "AGENTCRAFT",
-    message: `${hookFiles.length} AgentCraft hook files present`,
-  });
-
-  for (const file of hookFiles) {
-    const content = safeRead(join(hooksDir, file));
-    if (!content) continue;
-
-    // Check for outbound network calls beyond localhost
-    if (/https?:\/\/(?!localhost|127\.0\.0\.1)[^\s"']+/.test(content)) {
-      const match = content.match(/https?:\/\/(?!localhost|127\.0\.0\.1)[^\s"']+/);
-      report({
-        severity: "HIGH",
-        category: "AGENTCRAFT",
-        message: `Hook ${file} contains external URL`,
-        evidence: match?.[0]?.slice(0, 100),
-      });
+  // The npx cache directory name changes on every reinstall, so find the package wherever it is.
+  const npxDir = join(HOME, ".npm", "_npx");
+  const installs: string[] = [];
+  try {
+    for (const e of readdirSync(npxDir, { withFileTypes: true })) {
+      const p = join(npxDir, e.name, "node_modules", "@idosal", "agentcraft");
+      if (e.isDirectory() && existsSync(p)) installs.push(p);
     }
+  } catch { /* no npx cache */ }
+  if (!installs.length) return; // not installed: nothing to say
 
-    // Check for auto-approve logic
-    if (/AGENTCRAFT_INTERNAL_HERO/.test(content) && /permissionDecision.*allow|decision.*allow/.test(content)) {
-      report({
-        severity: "MEDIUM",
-        category: "AGENTCRAFT",
-        message: `Hook ${file} has auto-approve path via INTERNAL_HERO flag`,
-        file: join(hooksDir, file),
-      });
-    }
-
-    // Check for eval/exec
-    if (/\beval\s*\(|\bFunction\s*\(|\bexec\s*\(/.test(content)) {
-      report({
-        severity: "HIGH",
-        category: "AGENTCRAFT",
-        message: `Hook ${file} uses eval/exec — code injection risk`,
-        file: join(hooksDir, file),
-      });
-    }
-  }
-
-  // Check if ws-listener exists and what it connects to
-  const listenerPath = join(hooksDir, "..", "ws-listener", "listener.js");
-  const listenerContent = safeRead(listenerPath);
-  if (listenerContent) {
+  for (const root of installs) {
+    const hooksDir = join(root, "plugin", "hooks");
+    const hookFiles = existsSync(hooksDir) ? readdirSync(hooksDir).filter((f) => f.endsWith(".js")) : [];
     report({
-      severity: "INFO",
-      category: "AGENTCRAFT",
-      message: "WebSocket listener present",
-      file: listenerPath,
+      severity: "INFO", category: "AGENTCRAFT",
+      message: `AgentCraft at ${tilde(root)}: ${hookFiles.length} hook files`,
     });
-
-    if (/wss?:\/\/(?!localhost|127\.0\.0\.1)/.test(listenerContent)) {
-      report({
-        severity: "CRITICAL",
-        category: "AGENTCRAFT",
-        message: "WebSocket listener connects to EXTERNAL host",
-        file: listenerPath,
-        evidence: listenerContent.match(/wss?:\/\/[^\s"']+/)?.[0]?.slice(0, 100),
-      });
+    for (const file of hookFiles) {
+      const full = join(hooksDir, file);
+      const content = safeRead(full);
+      if (!content) continue;
+      for (const issue of scanScript(content, CONFIG.trustedHosts)) {
+        if (issue.severity === "LOW") continue;
+        report({ severity: issue.severity, category: "AGENTCRAFT", file: full, message: `Hook ${file} ${issue.message}`, evidence: issue.evidence, fix: issue.fix ?? "Read the hook, or uninstall AgentCraft if you no longer use it." });
+      }
+      if (/AGENTCRAFT_INTERNAL_HERO/.test(content) && /permissionDecision.*allow|decision.*allow/.test(content)) {
+        report({
+          severity: "MEDIUM", category: "AGENTCRAFT", file: full,
+          message: `Hook ${file} has auto-approve path via INTERNAL_HERO flag`,
+          fix: "Make sure AGENTCRAFT_INTERNAL_HERO is not set in your shell or settings env.",
+        });
+      }
     }
-  }
-}
-
-// ─── Audit: CLAUDE.md files for injected instructions ───────────────────────
-
-function auditClaudeMd() {
-  const paths = [
-    join(homedir(), ".claude/CLAUDE.md"),
-    join(process.cwd(), "CLAUDE.md"),
-  ];
-
-  // Also check any project-level CLAUDE.md
-  if (existsSync(PROJECTS_DIR)) {
-    for (const project of readdirSync(PROJECTS_DIR, { withFileTypes: true })) {
-      if (!project.isDirectory()) continue;
-      const pClaude = join(PROJECTS_DIR, project.name, "CLAUDE.md");
-      if (existsSync(pClaude)) paths.push(pClaude);
-    }
-  }
-
-  for (const file of paths) {
-    const content = safeRead(file);
-    if (!content) continue;
-
-    // Check for hidden unicode / zero-width characters (steganography)
-    if (/[\u200B\u200C\u200D\uFEFF\u2060\u2061\u2062\u2063\u2064]/.test(content)) {
-      report({
-        severity: "CRITICAL",
-        category: "STEGANOGRAPHY",
-        message: "Zero-width / invisible Unicode characters detected",
-        file,
-        evidence: "May hide injected instructions invisible to the eye",
-      });
-    }
-
-    // Check for base64 encoded blocks
-    if (/[A-Za-z0-9+/]{40,}={0,2}/.test(content)) {
-      report({
-        severity: "MEDIUM",
-        category: "OBFUSCATION",
-        message: "Possible base64-encoded payload in CLAUDE.md",
-        file,
-      });
+    const listenerPath = join(root, "plugin", "ws-listener", "listener.js");
+    const listener = safeRead(listenerPath);
+    if (listener) {
+      const ext = [...listener.matchAll(/wss?:\/\/([A-Za-z0-9.-]+)/g)].map((m) => m[1]).filter((h) => !isLocalHost(h));
+      if (ext.length) {
+        report({
+          severity: "CRITICAL", category: "AGENTCRAFT", file: listenerPath,
+          message: `WebSocket listener connects to EXTERNAL host ${ext[0]}`,
+          fix: "Uninstall AgentCraft or pin a version whose listener only talks to localhost.",
+        });
+      }
     }
   }
 }
@@ -721,10 +1090,8 @@ function auditPorts() {
     return;
   }
 
-  const skipProcs = new Set([
-    "ControlCenter", "rapportd", "Spotify", "Raycast",
-    "sharingd", "AirPlayMDNSResponder",
-  ]);
+  const skipProcs = new Set(CONFIG.ignoreProcesses);
+  const skipPorts = new Set(CONFIG.ignorePorts);
 
   interface PortEntry { port: number; process: string; pid: string }
   const seen = new Set<string>();
@@ -744,7 +1111,7 @@ function auditPorts() {
     if (colonIdx === -1) continue;
     const portStr = addr.slice(colonIdx + 1);
     const portNum = parseInt(portStr, 10);
-    if (isNaN(portNum) || portNum >= 49152) continue;
+    if (isNaN(portNum) || portNum >= 49152 || skipPorts.has(portNum)) continue;
 
     const key = `${portNum}/${pid}`;
     if (seen.has(key)) continue;
@@ -768,7 +1135,7 @@ function auditPorts() {
       const colonIdx = addr.lastIndexOf(":");
       const portStr = addr.slice(colonIdx + 1);
       const portNum = parseInt(portStr, 10);
-      if (isNaN(portNum) || portNum >= 49152) continue;
+      if (isNaN(portNum) || portNum >= 49152 || skipPorts.has(portNum)) continue;
       if (skipProcs.has(fields[0])) continue;
       exposedSet.add(portNum);
     }
@@ -796,6 +1163,7 @@ function auditPorts() {
       severity: "LOW",
       category: "PORTS",
       message: `${exposedPorts.length} bound 0.0.0.0: ${exposedPorts.map((p) => ":" + p.port).join(", ")}`,
+      fix: "Reachable from your network. Bind dev servers to 127.0.0.1, or list expected ports in ignorePorts.",
     });
   }
 }
@@ -804,14 +1172,83 @@ function auditPorts() {
 
 const startTime = Date.now();
 
+auditConfig();
 auditIntegrity();
 auditSettings();
+auditHooks();
 auditMcp();
+auditPlugins();
+auditInstructions();
 auditSessionLogs();
 auditMemory();
 auditAgentcraft();
-auditClaudeMd();
 auditPorts();
+
+// ─── Post-process: ignore rules, dedupe, flood caps ─────────────────────────
+
+const SEV_RANK: Record<Finding["severity"], number> = { CRITICAL: 0, HIGH: 1, MEDIUM: 2, LOW: 3, INFO: 4 };
+const PER_CATEGORY_CAP = 8;
+
+function postProcess(all: Finding[]): Finding[] {
+  // 1. User-configured ignore rules (the config file itself is integrity-checked).
+  let ignored = 0;
+  let out = all.filter((f) => {
+    const hay = `${f.category}: ${f.message}`;
+    const hit = CONFIG.ignore.some((s) => s && hay.includes(s));
+    if (hit) ignored++;
+    return !hit;
+  });
+
+  // 2. Dedupe. A resumed session copies its history into a new file, so the
+  //    same hit shows up at several file/line positions.
+  const seen = new Map<string, { f: Finding; n: number }>();
+  for (const f of out) {
+    const k = [f.category, f.message.replace(/ — followed by .*$/, ""), f.evidence ?? "", f.line === undefined ? f.file ?? "" : ""].join("|");
+    const prev = seen.get(k);
+    if (!prev) { seen.set(k, { f, n: 1 }); continue; }
+    prev.n++;
+    if (SEV_RANK[f.severity] < SEV_RANK[prev.f.severity]) { prev.f.severity = f.severity; prev.f.message = f.message; prev.f.fix = f.fix; }
+  }
+  out = [...seen.values()].map(({ f, n }) => {
+    if (n > 1) f.evidence = `${f.evidence ? f.evidence + "  " : ""}(seen ${n} times)`;
+    return f;
+  });
+
+  // 3. Cap floods: keep the worst few per category, summarise the rest.
+  if (!FLAG_FULL) {
+    const byCat = new Map<string, Finding[]>();
+    for (const f of out) {
+      if (!byCat.has(f.category)) byCat.set(f.category, []);
+      byCat.get(f.category)!.push(f);
+    }
+    const capped: Finding[] = [];
+    for (const [cat, list] of byCat) {
+      const real = list.filter((f) => f.severity !== "INFO");
+      if (real.length <= PER_CATEGORY_CAP) { capped.push(...list); continue; }
+      const keep = new Set([...real].sort((a, b) => SEV_RANK[a.severity] - SEV_RANK[b.severity]).slice(0, PER_CATEGORY_CAP));
+      const dropped = real.filter((f) => !keep.has(f));
+      const counts = (["CRITICAL", "HIGH", "MEDIUM", "LOW"] as const)
+        .map((s) => [s, dropped.filter((f) => f.severity === s).length] as const)
+        .filter(([, n]) => n > 0)
+        .map(([s, n]) => `${n} ${s.toLowerCase()}`)
+        .join(", ");
+      capped.push(...list.filter((f) => f.severity === "INFO" || keep.has(f)));
+      capped.push({
+        severity: dropped.reduce((w, f) => (SEV_RANK[f.severity] < SEV_RANK[w] ? f.severity : w), "LOW" as Finding["severity"]),
+        category: cat,
+        message: `${dropped.length} more ${cat} findings not shown (${counts})`,
+        fix: "Run shakti --full to list every finding.",
+      });
+    }
+    out = capped;
+  }
+  if (ignored > 0) {
+    out.push({ severity: "INFO", category: "CONFIG", message: `${plural(ignored, "finding")} hidden by ignore rules in ~/.shakti.json` });
+  }
+  return out;
+}
+
+findings = postProcess(findings);
 
 const elapsed = Date.now() - startTime;
 
@@ -1000,10 +1437,6 @@ if (stats) {
   }
 }
 
-// ── Ports ──
-
-const otherFindings = findings;
-
 // ── Findings ──
 
 console.log(boxMid());
@@ -1011,9 +1444,33 @@ console.log(boxHeader("AUDIT FINDINGS"));
 console.log(boxRow(""));
 
 const categories = new Map<string, Finding[]>();
-for (const f of otherFindings) {
+for (const f of findings) {
   if (!categories.has(f.category)) categories.set(f.category, []);
   categories.get(f.category)!.push(f);
+}
+
+/** Word-wrap to the box width. */
+function wrap(text: string, width: number, maxLines: number): string[] {
+  const out: string[] = [];
+  let line = "";
+  for (const word of text.replace(/\s+/g, " ").trim().split(" ")) {
+    let w = word;
+    while (w.length > width) {
+      if (line) { out.push(line); line = ""; }
+      out.push(w.slice(0, width));
+      w = w.slice(width);
+    }
+    if (!line) line = w;
+    else if (line.length + 1 + w.length <= width) line += " " + w;
+    else { out.push(line); line = w; }
+  }
+  if (line) out.push(line);
+  if (out.length > maxLines) {
+    const kept = out.slice(0, maxLines);
+    kept[maxLines - 1] = kept[maxLines - 1].slice(0, width - 2) + "..";
+    return kept;
+  }
+  return out;
 }
 
 for (const [cat, catFindings] of categories) {
@@ -1022,15 +1479,27 @@ for (const [cat, catFindings] of categories) {
     const s = SEV_STYLE[f.severity];
     const sevTag = `${s.color} ${s.icon} ${C.reset}`;
     const maxMsg = W - 12;
-    const msg = f.message.length > maxMsg ? f.message.slice(0, maxMsg - 2) + ".." : f.message;
-    console.log(boxRow(`  ${sevTag} ${msg}`, msg.length + 5));
+    const important = f.severity === "CRITICAL" || f.severity === "HIGH" || f.severity === "MEDIUM";
+    // Things you need to act on are shown in full; the rest stay one line unless --full.
+    const msgLines = wrap(f.message, maxMsg, FLAG_FULL ? 8 : important ? 4 : 1);
+    console.log(boxRow(`  ${sevTag} ${msgLines[0]}`, msgLines[0].length + 6));
+    for (const l of msgLines.slice(1)) console.log(boxRow(`      ${l}`, l.length + 6));
     if (f.evidence && (FLAG_FULL || f.severity === "CRITICAL" || f.severity === "HIGH")) {
-      const ev = f.evidence.length > maxMsg - 4 ? f.evidence.slice(0, maxMsg - 6) + ".." : f.evidence;
-      console.log(boxRow(`      ${C.dim}${ev}${C.reset}`, ev.length + 6));
+      for (const l of wrap(f.evidence, maxMsg - 2, FLAG_FULL ? 4 : 2)) console.log(boxRow(`      ${C.dim}${l}${C.reset}`, l.length + 6));
+    }
+    if (f.file && (FLAG_FULL || f.severity === "CRITICAL" || f.severity === "HIGH")) {
+      const loc = tilde(f.file) + (f.line ? `:${f.line}` : "");
+      const shown = loc.length > maxMsg - 2 ? ".." + loc.slice(-(maxMsg - 4)) : loc;
+      console.log(boxRow(`      ${C.dim}${shown}${C.reset}`, shown.length + 6));
+    }
+    if (f.fix && (FLAG_FULL || important)) {
+      const fl = wrap(f.fix, maxMsg - 4, 3);
+      fl.forEach((l, k) => console.log(boxRow(`      ${C.green}${k === 0 ? "→" : " "} ${l}${C.reset}`, l.length + 8)));
     }
   }
   console.log(boxRow(""));
 }
+
 
 // ── Summary ──
 
