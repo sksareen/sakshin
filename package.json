@@ -1,0 +1,13 @@
+{
+  "name": "shakti",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "audit": "tsx audit.ts",
+    "setup": "tsx setup.ts"
+  },
+  "dependencies": {
+    "tsx": "^4.19.0"
+  }
+}

@@ -1,0 +1,298 @@
+import AppKit
+import Foundation
+import UserNotifications
+
+// ─── JSON shape of `audit.ts --json` ────────────────────────────────────────
+
+enum Severity: String, CaseIterable, Decodable {
+    case critical = "CRITICAL", high = "HIGH", medium = "MEDIUM", low = "LOW", info = "INFO"
+
+    var rank: Int { Severity.allCases.firstIndex(of: self)! }
+
+    var label: String {
+        switch self {
+        case .critical: return "Critical"
+        case .high: return "High"
+        case .medium: return "Medium"
+        case .low: return "Low"
+        case .info: return "Info"
+        }
+    }
+}
+
+struct Finding: Decodable, Hashable, Identifiable {
+    var severity: Severity
+    var category: String
+    var message: String
+    var file: String?
+    var line: Int?
+    var evidence: String?
+
+    var id: String { "\(severity.rawValue)|\(category)|\(message)|\(file ?? "")|\(line ?? 0)" }
+}
+
+struct TopProc: Decodable, Hashable {
+    var pid: String
+    var name: String
+    var cpu: Double
+    var memMB: Double
+}
+
+struct SystemStats: Decodable {
+    var totalMemGB: Double
+    var usedMemGB: Double
+    var freeMemGB: Double
+    var compressedGB: Double
+    var memPressure: String
+    var cpuModel: String
+    var cores: Int
+    var load1: Double
+    var loadPerCore: Double
+    var uptime: String
+    var topProcs: [TopProc]
+}
+
+struct AuditReport: Decodable {
+    var findings: [Finding]
+    var system: SystemStats?
+    var elapsedMs: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case findings, system
+        case elapsedMs = "elapsed_ms"
+    }
+
+    func count(_ s: Severity) -> Int { findings.filter { $0.severity == s }.count }
+
+    /// The "N listening: proc(:port) ..." line the port audit emits.
+    var portsLine: String? {
+        findings.first { $0.category == "PORTS" && $0.severity == .info && $0.message.contains("listening") }?.message
+    }
+}
+
+// ─── Running the auditor ────────────────────────────────────────────────────
+
+/// Runs `audit.ts --json` through the project's own tsx, with the token from
+/// ~/.shakti_token. GUI apps don't get the shell PATH, so node is looked up.
+enum ShaktiRunner {
+    static let home = FileManager.default.homeDirectoryForCurrentUser.path
+
+    static var shaktiDir: String {
+        UserDefaults.standard.string(forKey: "shaktiDir") ?? "\(home)/coding/shakti"
+    }
+
+    static let nodePath: String? = {
+        let fm = FileManager.default
+        var candidates = [
+            "/opt/homebrew/bin/node",
+            "/usr/local/bin/node",
+            "\(ShaktiRunner.home)/.volta/bin/node",
+        ]
+        let nvm = "\(ShaktiRunner.home)/.nvm/versions/node"
+        if let versions = try? fm.contentsOfDirectory(atPath: nvm) {
+            for v in versions.sorted(by: >) { candidates.append("\(nvm)/\(v)/bin/node") }
+        }
+        if let hit = candidates.first(where: { fm.isExecutableFile(atPath: $0) }) { return hit }
+        if let r = try? ShaktiRunner.run("/bin/zsh", ["-lc", "command -v node"], env: nil, cwd: nil),
+           let p = String(data: r.out, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           fm.isExecutableFile(atPath: p) {
+            return p
+        }
+        return nil
+    }()
+
+    enum Failure: LocalizedError {
+        case noNode, noShakti(String), noToken, denied(String), badOutput(String)
+
+        var errorDescription: String? {
+            switch self {
+            case .noNode: return "Couldn't find node. Install Node, or check your PATH."
+            case .noShakti(let dir): return "No Shakti install at \(dir). Run npm install there."
+            case .noToken: return "No ~/.shakti_token yet. Run npm run setup in the Shakti folder."
+            case .denied(let msg): return msg
+            case .badOutput(let msg): return "The audit didn't return a report. \(msg)"
+            }
+        }
+    }
+
+    struct Output { var out: Data; var err: Data; var status: Int32 }
+
+    static func run(_ exe: String, _ args: [String], env: [String: String]?, cwd: String?) throws -> Output {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: exe)
+        p.arguments = args
+        if let env { p.environment = env }
+        if let cwd { p.currentDirectoryURL = URL(fileURLWithPath: cwd) }
+        let outPipe = Pipe(), errPipe = Pipe()
+        p.standardOutput = outPipe
+        p.standardError = errPipe
+        try p.run()
+        // Drain stderr on another thread so a chatty run can't fill the pipe.
+        var errData = Data()
+        let group = DispatchGroup()
+        group.enter()
+        DispatchQueue.global().async {
+            errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+            group.leave()
+        }
+        let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        group.wait()
+        return Output(out: outData, err: errData, status: p.terminationStatus)
+    }
+
+    static func audit(since: String) async throws -> AuditReport {
+        try await withCheckedThrowingContinuation { cont in
+            DispatchQueue.global(qos: .utility).async {
+                do { cont.resume(returning: try auditSync(since: since)) }
+                catch { cont.resume(throwing: error) }
+            }
+        }
+    }
+
+    private static func auditSync(since: String) throws -> AuditReport {
+        guard let node = nodePath else { throw Failure.noNode }
+        let dir = shaktiDir
+        let tsx = "\(dir)/node_modules/tsx/dist/cli.mjs"
+        guard FileManager.default.fileExists(atPath: "\(dir)/audit.ts"),
+              FileManager.default.fileExists(atPath: tsx) else { throw Failure.noShakti(dir) }
+        guard let token = try? String(contentsOfFile: "\(home)/.shakti_token", encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines), !token.isEmpty else { throw Failure.noToken }
+
+        var env = ProcessInfo.processInfo.environment
+        env["SHAKTI_TOKEN"] = token
+        // lsof, sysctl and vm_stat live in the system dirs; keep node's dir too.
+        let nodeDir = (node as NSString).deletingLastPathComponent
+        env["PATH"] = "\(nodeDir):/usr/bin:/bin:/usr/sbin:/sbin:" + (env["PATH"] ?? "")
+
+        let r = try run(node, [tsx, "audit.ts", "--json", "--since=\(since)"], env: env, cwd: dir)
+        let errText = String(data: r.err, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if errText.hasPrefix("DENIED") { throw Failure.denied(errText) }
+        do {
+            return try JSONDecoder().decode(AuditReport.self, from: r.out)
+        } catch {
+            throw Failure.badOutput(String(errText.prefix(160)))
+        }
+    }
+}
+
+// ─── Store ──────────────────────────────────────────────────────────────────
+
+@MainActor
+final class ShaktiStore: ObservableObject {
+    @Published var report: AuditReport?
+    @Published var lastScan: Date?
+    @Published var scanning = false
+    @Published var error: String?
+
+    private var timer: Timer?
+    private let notifiedKey = "notifiedFindingIDs"
+
+    var since: String { UserDefaults.standard.string(forKey: "since") ?? "24h" }
+    var intervalMinutes: Int {
+        let v = UserDefaults.standard.integer(forKey: "intervalMinutes")
+        return v == 0 && UserDefaults.standard.object(forKey: "intervalMinutes") == nil ? 15 : v
+    }
+
+    /// Worst severity that needs attention (ignores low/info).
+    var worst: Severity? {
+        guard let r = report else { return nil }
+        if r.count(.critical) > 0 { return .critical }
+        if r.count(.high) > 0 { return .high }
+        if r.count(.medium) > 0 { return .medium }
+        return nil
+    }
+
+    var attentionCount: Int {
+        guard let r = report else { return 0 }
+        return r.count(.critical) + r.count(.high)
+    }
+
+    init() {
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+        reschedule()
+        Task { await scan() }
+    }
+
+    func reschedule() {
+        timer?.invalidate()
+        timer = nil
+        let mins = intervalMinutes
+        guard mins > 0 else { return }
+        timer = Timer.scheduledTimer(withTimeInterval: TimeInterval(mins * 60), repeats: true) { [weak self] _ in
+            Task { @MainActor in await self?.scan() }
+        }
+    }
+
+    func scan() async {
+        guard !scanning else { return }
+        scanning = true
+        defer { scanning = false }
+        do {
+            let r = try await ShaktiRunner.audit(since: since)
+            report = r
+            lastScan = Date()
+            error = nil
+            notifyNew(r)
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    /// One notification per critical/high finding, the first time it shows up.
+    private func notifyNew(_ r: AuditReport) {
+        var seen = Set(UserDefaults.standard.stringArray(forKey: notifiedKey) ?? [])
+        let fresh = r.findings.filter { ($0.severity == .critical || $0.severity == .high) && !seen.contains($0.id) }
+        guard !fresh.isEmpty else { return }
+        let content = UNMutableNotificationContent()
+        if fresh.count == 1, let f = fresh.first {
+            content.title = "Shakti: \(f.severity.label.lowercased()) · \(f.category.capitalized)"
+            content.body = f.message
+        } else {
+            content.title = "Shakti found \(fresh.count) new issues"
+            content.body = fresh.prefix(3).map { $0.message }.joined(separator: "\n")
+        }
+        content.sound = fresh.contains { $0.severity == .critical } ? .default : nil
+        UNUserNotificationCenter.current().add(
+            UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+        fresh.forEach { seen.insert($0.id) }
+        UserDefaults.standard.set(Array(seen.suffix(500)), forKey: notifiedKey)
+    }
+
+    /// Opens the full colour TUI report in Terminal.
+    func openFullReport() {
+        let script = """
+        #!/bin/zsh -l
+        cd \(shellQuote(ShaktiRunner.shaktiDir))
+        SHAKTI_TOKEN=$(cat ~/.shakti_token) npx tsx audit.ts --full --since=\(since)
+        """
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("shakti-report.command")
+        do {
+            try script.write(to: url, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
+            NSWorkspace.shared.open(url)
+        } catch {
+            self.error = "Couldn't open Terminal: \(error.localizedDescription)"
+        }
+    }
+
+    private func shellQuote(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+}
+
+enum Fmt {
+    static func ago(_ d: Date) -> String {
+        if Date().timeIntervalSince(d) < 60 { return "just now" }
+        let f = RelativeDateTimeFormatter()
+        f.unitsStyle = .full
+        return f.localizedString(for: d, relativeTo: Date())
+    }
+
+    static func window(_ s: String) -> String {
+        switch s {
+        case "1h": return "last hour"
+        case "24h": return "last 24 hours"
+        case "7d": return "last 7 days"
+        default: return "last \(s)"
+        }
+    }
+}

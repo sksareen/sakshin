@@ -1,0 +1,3 @@
+node_modules/
+menubar/.build/
+menubar/.swiftpm/
