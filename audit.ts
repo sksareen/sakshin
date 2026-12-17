@@ -18,6 +18,7 @@
  * Usage: SHAKTI_TOKEN=<token> tsx audit.ts [--full] [--json] [--since=24h]
  *        SHAKTI_TOKEN=<token> tsx audit.ts --accept     (re-baseline after review)
  *
+ * Optional config: ~/.shakti.json (trusted MCP servers, plugins, hosts; ignore rules). See README.md.
  * The only file this ever writes is ~/.shakti_integrity, and only with --accept.
  */
 

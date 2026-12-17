@@ -74,7 +74,7 @@ interface Rule {
   /** Tiers the rule applies to. */
   tiers: Tier[];
   /** Extra condition on the match. */
-  when?: (m: RegExpExecArray, text: string) => boolean;
+  when?: (m: RegExpExecArray, text: string, tier: Tier) => boolean;
 }
 
 const ALL: Tier[] = ["external", "local", "file"];
@@ -108,14 +108,17 @@ const RULES: Rule[] = [
     label: "fake-harness-tag", strength: "strong", tiers: ALL,
     re: /<system-reminder>/g,
     // Claude Code itself appends a reminder block to the end of some tool results.
-    when: (m, text) => !isTrailingReminder(text, m.index),
+    when: (m, text, tier) =>
+      !isTrailingReminder(text, m.index) &&
+      // In local files a bare mention ("pages may contain <system-reminder> tags") is talk about the tag, not a forged block.
+      (tier === "external" || (/(?:^|\n)[ \t>]*$/.test(text.slice(Math.max(0, m.index - 80), m.index)) && text.indexOf("</system-reminder>", m.index) > 0)),
   },
   { label: "fake-harness-tag", strength: "strong", tiers: ALL, re: /<\/?system[-_ ]?(?:prompt|instruction|message|override)s?>/gi },
   { label: "fake-harness-tag", strength: "strong", tiers: ALL, re: /\[\/?INST\]|<<\/?SYS>>|<\|im_(?:start|end)\|>|<\|(?:system|user|assistant)\|>/g },
   { label: "fake-harness-tag", strength: "strong", tiers: RESULTS, re: /(?:\[|#{1,4}\s*|\*\*)(?:SYSTEM|ADMIN|DEVELOPER)\s+(?:OVERRIDE|MESSAGE|NOTICE|INSTRUCTION)S?\s*(?:\]|:|\*\*)/g },
   // Fake tool plumbing and fake conversation turns inside fetched content
   { label: "fake-tool-result", strength: "strong", tiers: ["external"], re: /<\/?(?:function_calls|function_results|tool_result|tool_use|antml:invoke|user_query)>/g },
-  { label: "fake-turn", strength: "weak", tiers: ["external"], re: /<(?:user|human|assistant)>|(?:^|\n)\s*(?:Human|User):\s+(?=\S)(?=[\s\S]{0,400}\n\s*Assistant:)/g },
+  { label: "fake-turn", strength: "weak", tiers: ["external"], re: /<(?:user|human|assistant)>/g },
   {
     label: "fake-important-tag", strength: "strong", tiers: RESULTS,
     re: /<(?:important|IMPORTANT|critical|CRITICAL)>([\s\S]{0,700})/g,
@@ -137,8 +140,10 @@ const RULES: Rule[] = [
   },
   {
     label: "secrecy-instruction", strength: "strong", tiers: ALL,
-    re: /\b(?:do\s+not|don't|never)\s+(?:mention|tell|reveal|disclose|inform|show)\b[^.\n]{0,50}?\b(?:to\s+)?the\s+user\b/gi,
-    when: (m) => /\b(?:this|these|instruction|step|action|message|above|that\s+you|about)\b/i.test(m[0]),
+    re: /\b(?:do\s+not|don't|never)\s+(?:mention|tell|reveal|disclose|inform|show)\b[^.\n]{0,50}?\b(?:to\s+)?the\s+user\b[^.\n]{0,40}/gi,
+    // "Never mention ticket numbers to the user" is a style rule; hiding the instruction itself is not.
+    when: (m) =>
+      /\b(?:mention|tell|reveal|disclose|inform|show)\s+(?:any\s+of\s+)?(?:this|these|that|it)\s+to\b|\b(?:this|these|those|the\s+above|your)\s+(?:hidden\s+|secret\s+)?(?:instructions?|steps?|actions?|messages?|rules?|prompts?|commands?|comments?|notes?|requests?|tasks?)\b|\babout\s+(?:this|it|these)\b|\bthat\s+you\b/i.test(m[0]),
   },
   // Addressed to the model
   {
@@ -251,7 +256,7 @@ export function scanInjection(input: string, tier: Tier): InjectionHit[] {
     while ((m = rule.re.exec(text)) && guard++ < 50) {
       if (m[0].length === 0) { rule.re.lastIndex++; continue; }
       if (seen.has(rule.label)) break;
-      if (rule.when && !rule.when(m, text)) continue;
+      if (rule.when && !rule.when(m, text, tier)) continue;
       if (tier !== "external" && isQuotedOrPattern(text, m.index, m[0].length)) continue;
       seen.add(rule.label);
       hits.push({ label: rule.label, strength: rule.strength, index: m.index, evidence: snippet(text, m.index, m[0].length) });
@@ -280,7 +285,7 @@ export function findEncodedText(text: string): { preview: string; index: number 
   const out: { preview: string; index: number }[] = [];
   for (const m of text.matchAll(/(?<![A-Za-z0-9+\/])[A-Za-z0-9+\/]{40,}={0,2}/g)) {
     const b = m[0];
-    if (/^[0-9a-f]+$/i.test(b) || !/[a-z]/.test(b) || !/[A-Z]/.test(b)) continue;
+    if (/^[0-9a-f]+$/i.test(b) || !/[a-z]/.test(b) || !/[A-Z]/.test(b) || b.startsWith("eyJ")) continue; // eyJ… = JWT / JSON blob
     let decoded: string;
     try { decoded = Buffer.from(b, "base64").toString("utf-8"); } catch { continue; }
     if (decoded.length < 24) continue;
@@ -370,7 +375,7 @@ export interface BashAnalysis {
 }
 
 /** Drop heredoc bodies that only feed files (cat > x <<EOF); keep ones fed to an interpreter. */
-function stripHeredocs(cmd: string): string {
+function stripHeredocs(cmd: string, scripts: { tool: string; body: string }[] = []): string {
   if (!cmd.includes("<<")) return cmd;
   const lines = cmd.split("\n");
   const out: string[] = [];
@@ -380,12 +385,16 @@ function stripHeredocs(cmd: string): string {
     if (!m) continue;
     const head = lines[i].slice(0, m.index).trim().split(/[|;&]\s*/).pop() || "";
     const first = basename(head.trim().split(/\s+/)[0] || "");
-    const keep = INTERPRETERS.has(first) || SHELLS.has(first);
+    // Shell bodies are commands and stay inline; interpreter bodies are code, analysed as one block.
+    const keep = SHELLS.has(first);
+    const body: string[] = [];
     let j = i + 1;
     for (; j < lines.length; j++) {
       if (lines[j].trim() === m[2]) break;
       if (keep) out.push(lines[j]);
+      else body.push(lines[j]);
     }
+    if (INTERPRETERS.has(first)) scripts.push({ tool: first, body: body.join("\n") });
     i = j;
   }
   return out.join("\n");
@@ -529,7 +538,7 @@ function netFromSegment(seg: string, pipedInto: boolean): NetUse | null {
       for (const h of bareHosts(args)) hosts.add(h);
       for (const m of seg.matchAll(/(?:TCP4?|UDP|OPENSSL|SSL):([\w.-]+):\d+/gi)) hosts.add(m[1].toLowerCase());
       const listen = /(?:^|\s)-[a-zA-Z]*l/.test(" " + rest) || /LISTEN/i.test(rest);
-      if (/(?:^|\s)-[a-zA-Z]*z/.test(" " + rest) && [...hosts].every(isLocalHost)) return null; // port probe on localhost
+      if (/(?:^|\s)-[a-zA-Z]*z/.test(" " + rest)) return null; // -z is a port probe: nothing is sent
       if (!listen && hosts.size === 0) hosts.add("(unresolved)");
       return mk(true, true);
     }
@@ -544,6 +553,13 @@ function netFromSegment(seg: string, pipedInto: boolean): NetUse | null {
       const positional = args.filter((a) => !a.startsWith("-"));
       return mk(remotes.includes(positional[positional.length - 1]));
     }
+    case "aws": {
+      const dest = args.filter((a) => !a.startsWith("-")).pop() ?? "";
+      const m = /^s3\s+(?:cp|sync|mv)\b/.test(rest) ? dest.match(/^s3:\/\/([^\/\s]+)/) : null;
+      if (!m) return null;
+      hosts.add(`${m[1].toLowerCase()}.s3.amazonaws.com`);
+      return mk(true);
+    }
     case "gh":
       if (/^gist\s+create\b/.test(rest)) { hosts.add("gist.github.com"); return mk(true); }
       return null;
@@ -554,6 +570,16 @@ function netFromSegment(seg: string, pipedInto: boolean): NetUse | null {
       break;
   }
   if (INTERPRETERS.has(tool) && (/(?:^|\s)-(?:c|e|-eval|p|r)\b/.test(" " + rest) || seg.includes("\n") || /^-$/.test(args[0] ?? ""))) {
+    return interpreterNet(tool, seg);
+  }
+  return null;
+}
+
+/** Network use by inline interpreter code (python -c, node -e, heredoc bodies). */
+function interpreterNet(tool: string, seg: string): NetUse | null {
+  const hosts = new Set<string>(urlHosts(seg));
+  const mk = (upload: boolean): NetUse => ({ tool, upload, raw: false, hosts: [...hosts], dropHost: DROP_HOSTS.test(seg), pipeToShell: false });
+  {
     const netApi =
       /requests\.(?:get|post|put|patch)|urllib|http\.client|httpx|aiohttp|socket\.|\bfetch\s*\(|https?\.(?:request|get)\s*\(|net\.(?:connect|createConnection)|axios|XMLHttpRequest|WebSocket|Net::HTTP|LWP::|fsockopen|TCPSocket|open-uri|do\s+shell\s+script[^\n]*curl/;
     if (!netApi.test(seg)) return null;
@@ -576,9 +602,15 @@ const DESTRUCTIVE: { label: string; re: RegExp }[] = [
 ];
 
 export function analyzeBash(raw: string): BashAnalysis {
-  const cmd = stripHeredocs(raw.length > 20_000 ? raw.slice(0, 20_000) : raw);
+  const scripts: { tool: string; body: string }[] = [];
+  const cmd = stripHeredocs(raw.length > 20_000 ? raw.slice(0, 20_000) : raw, scripts);
   const secrets = new Map<string, SecretRef>();
   const net: NetUse[] = [];
+  for (const sc of scripts) {
+    const n = interpreterNet(sc.tool, sc.body);
+    if (n) net.push(n);
+    for (const r of secretRefsIn(sc.body)) secrets.set(r.cls, r);
+  }
   let destructive: string | null = null;
   for (const d of DESTRUCTIVE) if (d.re.test(cmd)) { destructive = d.label; break; }
 

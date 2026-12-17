@@ -142,7 +142,7 @@ export type BaselineState =
 export function readBaseline(token: string): BaselineState {
   const r = readJson(INTEGRITY_PATH);
   if (!r) return { state: "missing" };
-  if (r.malformed || !r.json || typeof r.json !== "object") return { state: "corrupt" };
+  if (r.malformed || !r.json || typeof r.json !== "object" || Array.isArray(r.json)) return { state: "corrupt" };
   const j = r.json;
   if (j.version !== 2 || !j.items || typeof j.items !== "object") {
     // v1 was a flat { path: hash } map.
@@ -190,7 +190,6 @@ export function diffBaseline(old: Record<string, string>, current: Item[]): Drif
   const newProjects = new Map<string, { kind: ItemKind; name: string }[]>();
   const goneProjects: string[] = [];
   const cur = new Map(current.map((i) => [key(i), i]));
-  const liveProjects = new Set(current.filter((i) => i.kind === "project").map((i) => i.group));
   let changes = 0;
 
   for (const [k, i] of cur) {
@@ -214,12 +213,12 @@ export function diffBaseline(old: Record<string, string>, current: Item[]): Drif
     if (cur.has(k)) continue;
     const [kind, group, name] = k.split(SEP) as [ItemKind, string, string];
     if (kind === "project") continue;
+    if (!(kind in KIND_LABEL) || group === undefined || name === undefined) { changes++; continue; } // not a key Shakti wrote
     // Items that vanished together with their project are covered by goneProjects.
     if ([...goneGroups].some((p) => group === p || group.startsWith(p + "/") || group.endsWith(" " + p))) continue;
     g(kind, group).removed.push(name);
     changes++;
   }
-  void liveProjects;
   return {
     groups: [...groups.values()].sort((a, b) => (a.kind + a.group).localeCompare(b.kind + b.group)),
     newProjects: [...newProjects.entries()].map(([root, items]) => ({ root, items })),
