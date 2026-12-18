@@ -1116,7 +1116,10 @@ function auditAgentcraft() {
 function auditPorts() {
   let out: string;
   try {
-    out = process.env.SHAKTI_PROBES ? readFileSync(join(process.env.SHAKTI_PROBES, "lsof.txt"), "utf-8") : execSync("lsof +c 0 -iTCP -sTCP:LISTEN -nP", { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"], timeout: 10_000 });
+    // Tests point SHAKTI_PROBES at canned output so the real machine's ports don't leak in.
+    out = process.env.SHAKTI_PROBES
+      ? readFileSync(join(process.env.SHAKTI_PROBES, "lsof.txt"), "utf-8")
+      : execSync("lsof +c 0 -iTCP -sTCP:LISTEN -nP", { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"], timeout: 10_000 });
   } catch {
     report({ severity: "INFO", category: "PORTS", message: "Could not scan listening ports (lsof failed)" });
     return;
@@ -1189,6 +1192,16 @@ function auditPorts() {
   });
 
   // Single collapsed warning for exposed ports
+  // CIS L1: sharing services off on a laptop that roams networks.
+  const SHARING: Record<number, string> = { 22: "Remote Login (SSH)", 5900: "Screen Sharing", 3283: "Remote Management", 445: "File Sharing (SMB)", 548: "File Sharing (AFP)" };
+  const sharing = [...new Set(ports.filter((p) => exposedSet.has(p.port) && SHARING[p.port]).map((p) => p.port))];
+  if (sharing.length) {
+    report({
+      severity: "HIGH", category: "MACHINE",
+      message: `Sharing open to the network: ${sharing.map((p) => `${SHARING[p]} :${p}`).join(", ")}`,
+      fix: "System Settings → General → Sharing → turn these off unless you use them (Tailscale SSH works without Remote Login).",
+    });
+  }
   const exposedDbs = ports.filter((p) => exposedSet.has(p.port) && DB_PORTS[p.port]);
   if (exposedDbs.length) {
     report({
@@ -1197,7 +1210,7 @@ function auditPorts() {
       fix: "Anyone on the same Wi-Fi can try to log in. Publish it on 127.0.0.1 only (Docker: \"127.0.0.1:5434:5432\").",
     });
   }
-  const exposedPorts = ports.filter((p) => exposedSet.has(p.port) && !DB_PORTS[p.port]);
+  const exposedPorts = ports.filter((p) => exposedSet.has(p.port) && !DB_PORTS[p.port] && !SHARING[p.port]);
   if (exposedPorts.length > 0) {
     report({
       severity: "LOW",

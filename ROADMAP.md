@@ -9,6 +9,14 @@ Shakti watches the place where AI agents meet your Mac. v0.3 covers Claude Code 
 - **Less noise:** using a `.env` key to call an API in the same command is now LOW, not CRITICAL. Sending SSH, AWS or keychain credentials stays CRITICAL.
 - **Menu bar:** calmer panel; findings can be fixed in place.
 
+## Shipped in v0.4 (2026-12-18): best-practice pass
+Borrowed from the CIS Apple macOS Benchmark (Level 1) and NIST's macOS Security Compliance Project, limited to checks that run locally without admin:
+- Screen locks with a password immediately (≤5 min) after sleep or screen saver
+- Guest account off
+- Automatic security updates: update checks, Security Responses and XProtect data files stay on; pending updates noted
+- Sharing services (SSH, Screen Sharing, Remote Management, SMB/AFP) not open to the network
+From OWASP's Top 10 for Agentic Applications, the existing checks already cover tool misuse, privilege abuse (broad auto-allows), supply chain (MCP, plugins), memory poisoning and goal hijack (injection). "Least agency" is the principle behind the permission findings.
+
 ## Next (small, high value)
 1. **One-click fixes for safe cases:** turn on firewall stealth mode, `tailscale funnel reset`, move credential files to a locked `~/Secrets` folder. Each shows the exact command and asks first.
 2. **Agent cost/abuse guard:** flag apps that are publicly reachable and hold LLM keys (OpenRouter, Anthropic, OpenAI), e.g. Funnel or ngrok in front of a server that reads `OPENROUTER_API_KEY`.

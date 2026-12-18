@@ -12,7 +12,7 @@ type Probe = (cmd: string) => string | null;
 
 const realProbe: Probe = (cmd) => {
   try {
-    return execSync(cmd, { encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"], timeout: 8_000 });
+    return execSync(`${cmd} 2>&1`, { encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"], timeout: 8_000 });
   } catch (e: any) {
     // Some tools (csrutil, spctl) print the answer and still exit non-zero.
     const out = `${e?.stdout ?? ""}${e?.stderr ?? ""}`;
@@ -85,6 +85,60 @@ export function auditMachine(): Finding[] {
       message: `Automatic login is on (user ${auto.trim().split("\n")[0]})`,
       fix: "System Settings → Users & Groups → Automatically log in as → Off.",
     });
+  }
+
+  // CIS L1: the screen must lock (with a password) as soon as it sleeps.
+  const lock = probe("screenlock", "sysadminctl -screenLock status");
+  if (lock && /screenLock is off/i.test(lock)) {
+    out.push({
+      severity: "MEDIUM", category: "MACHINE",
+      message: "No password is needed after sleep or screen saver",
+      fix: "System Settings → Lock Screen → \"Require password after screen saver begins or display is turned off\" → Immediately.",
+    });
+  } else if (lock) {
+    const m = lock.match(/delay is (\d+) seconds/i);
+    if (m && parseInt(m[1], 10) > 300) {
+      out.push({
+        severity: "LOW", category: "MACHINE",
+        message: `Screen stays unlocked for ${Math.round(parseInt(m[1], 10) / 60)} min after sleep`,
+        fix: "System Settings → Lock Screen → require password Immediately (CIS recommends 5 min or less).",
+      });
+    }
+  }
+
+  // CIS L1: guest account off.
+  const guest = probe("guest", "defaults read /Library/Preferences/com.apple.loginwindow GuestEnabled");
+  if (guest && /^\s*1\s*$/.test(guest)) {
+    out.push({
+      severity: "MEDIUM", category: "MACHINE",
+      message: "The Guest user account is enabled",
+      fix: "System Settings → Users & Groups → Guest User → off.",
+    });
+  }
+
+  // CIS L1: automatic security updates (XProtect / Rapid Security Responses) stay on.
+  const su = probe("softwareupdate", "defaults read /Library/Preferences/com.apple.SoftwareUpdate");
+  if (su) {
+    const key = (k: string) => su.match(new RegExp(`\\b${k}\\s*=\\s*(\\d+)`))?.[1];
+    const off: string[] = [];
+    if (key("AutomaticCheckEnabled") === "0") off.push("checking for updates");
+    if (key("CriticalUpdateInstall") === "0") off.push("installing Security Responses");
+    if (key("ConfigDataInstall") === "0") off.push("installing system data files (XProtect)");
+    if (off.length) {
+      out.push({
+        severity: "MEDIUM", category: "MACHINE",
+        message: `Automatic security updates are partly off: ${off.join(", ")}`,
+        fix: "System Settings → General → Software Update → ⓘ next to Automatic updates → turn on \"Install Security Responses and system files\".",
+      });
+    }
+    const pending = parseInt(key("LastRecommendedUpdatesAvailable") ?? "0", 10);
+    if (pending > 0) {
+      out.push({
+        severity: "LOW", category: "MACHINE",
+        message: `${pending} macOS update${pending > 1 ? "s" : ""} waiting to install`,
+        fix: "System Settings → General → Software Update.",
+      });
+    }
   }
 
   // Tailscale Funnel publishes a local port to the whole internet.
