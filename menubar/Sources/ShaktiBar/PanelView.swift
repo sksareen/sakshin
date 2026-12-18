@@ -1,42 +1,88 @@
 import AppKit
 import SwiftUI
 
+// Layout: pinned header, a scrolling middle capped so the panel always fits
+// on screen, pinned footer. Spacing sits on an 8pt grid.
+
 struct PanelView: View {
     @EnvironmentObject var store: ShaktiStore
     @AppStorage("showInfo") private var showInfo = false
+    @State private var contentHeight: CGFloat = 120
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(spacing: 0) {
             HeaderView()
+                .padding(.horizontal, 16)
+                .padding(.top, 16)
+                .padding(.bottom, 12)
+            Divider()
+            ScrollView(.vertical, showsIndicators: true) {
+                content
+                    .padding(16)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        GeometryReader { g in
+                            Color.clear.preference(key: ContentHeightKey.self, value: g.size.height)
+                        }
+                    )
+            }
+            .frame(height: min(max(contentHeight, 40), maxScrollHeight))
+            .onPreferenceChange(ContentHeightKey.self) { h in
+                contentHeight = h
+            }
+            Divider()
+            FooterView()
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+        }
+        .frame(width: 360)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .tint(Theme.accent)
+    }
+
+    /// Header + footer take about 120pt; keep the whole panel near 560pt and
+    /// never taller than the screen it opens on.
+    private var maxScrollHeight: CGFloat {
+        let screen = NSScreen.main?.visibleFrame.height ?? 800
+        return max(160, min(440, screen - 200))
+    }
+
+    @ViewBuilder private var content: some View {
+        VStack(alignment: .leading, spacing: 16) {
             if let err = store.error {
-                ErrorCard(message: err)
+                ErrorBanner(message: err)
             }
             if let r = store.report {
-                TriagedFindings(needsYou: visible(r).filter(\.needsYou),
-                                notes: visible(r).filter { !$0.needsYou })
+                let items = visible(r)
+                TriagedFindings(needsYou: items.filter { $0.needsYou },
+                                notes: items.filter { !$0.needsYou })
                 if let sys = r.system {
-                    MachineCard(stats: sys, ports: r.portsLine)
+                    SystemStatusRow(stats: sys, ports: r.portsLine)
                 }
             } else if store.error == nil {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
-                    Text("Running the first scan…").foregroundStyle(.secondary)
+                    Text("Running the first scan…")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
                 }
-                .frame(maxWidth: .infinity, minHeight: 80)
+                .frame(maxWidth: .infinity, minHeight: 96)
             }
-            Divider()
-            FooterView()
         }
-        .padding(14)
-        .frame(width: 360)
-        .tint(Theme.accent)
     }
 
     private func visible(_ r: AuditReport) -> [Finding] {
         r.findings
             .filter { showInfo || $0.severity != .info }
-            .filter { !($0.category == "PORTS" && $0.severity == .info) } // shown in the machine card
+            .filter { !($0.category == "PORTS" && $0.severity == .info) } // shown in the status row
             .sorted { $0.severity.rank < $1.severity.rank }
+    }
+}
+
+private struct ContentHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
     }
 }
 
@@ -48,16 +94,19 @@ struct HeaderView: View {
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
             ZStack {
-                Circle().fill(tone.opacity(0.14)).frame(width: 40, height: 40)
+                Circle().fill(tone.opacity(0.14)).frame(width: 32, height: 32)
                 Image(systemName: symbol)
-                    .font(.system(size: 19, weight: .semibold))
+                    .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(tone)
             }
             VStack(alignment: .leading, spacing: 2) {
-                Text(headline).font(.system(size: 15, weight: .semibold))
-                Text(subline).font(.caption).foregroundStyle(.secondary)
+                Text(headline)
+                    .font(.system(size: 14, weight: .semibold))
+                Text(subline)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
             }
-            Spacer()
+            Spacer(minLength: 8)
             Button {
                 Task { await store.scan() }
             } label: {
@@ -65,9 +114,12 @@ struct HeaderView: View {
                     ProgressView().controlSize(.small).frame(width: 16, height: 16)
                 } else {
                     Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 13, weight: .medium))
+                        .frame(width: 16, height: 16)
                 }
             }
             .buttonStyle(.borderless)
+            .foregroundStyle(.secondary)
             .help("Scan now")
             .disabled(store.scanning)
         }
@@ -75,13 +127,13 @@ struct HeaderView: View {
 
     private var tone: Color {
         if let w = store.worst { return Theme.color(w) }
-        return store.report == nil ? .secondary : Theme.clear
+        return store.report == nil ? Color.secondary : Theme.clear
     }
 
     private var symbol: String {
         switch store.worst {
         case .some(.critical): return "xmark.shield.fill"
-        case .some(.high), .some(.medium): return "exclamationmark.shield.fill"
+        case .some(.high): return "exclamationmark.shield.fill"
         default: return store.report == nil ? "shield" : "checkmark.shield.fill"
         }
     }
@@ -95,33 +147,9 @@ struct HeaderView: View {
     }
 
     private var subline: String {
+        if store.scanning { return "Scanning · \(Fmt.window(store.since))" }
         guard let d = store.lastScan else { return "Claude Code security watch" }
-        var parts = ["Scanned \(Fmt.ago(d))", Fmt.window(store.since)]
-        if let ms = store.report?.elapsedMs { parts.append(String(format: "%.1fs", Double(ms) / 1000)) }
-        return parts.joined(separator: " · ")
-    }
-}
-
-// ─── Severity counts ────────────────────────────────────────────────────────
-
-struct SeverityStrip: View {
-    let report: AuditReport
-
-    var body: some View {
-        HStack(spacing: 6) {
-            ForEach([Severity.critical, .high, .medium, .low], id: \.self) { s in
-                let n = report.count(s)
-                HStack(spacing: 5) {
-                    Circle().fill(Theme.color(s)).frame(width: 7, height: 7)
-                    Text("\(n)").font(.system(size: 12, weight: .semibold)).monospacedDigit()
-                    Text(s.label).font(.system(size: 11)).foregroundStyle(.secondary)
-                }
-                .padding(.horizontal, 8).padding(.vertical, 5)
-                .frame(maxWidth: .infinity)
-                .background(RoundedRectangle(cornerRadius: 7).fill(n > 0 ? Theme.color(s).opacity(0.10) : Theme.card))
-                .opacity(n > 0 ? 1 : 0.6)
-            }
-        }
+        return "Scanned \(Fmt.ago(d)) · \(Fmt.window(store.since))"
     }
 }
 
@@ -134,134 +162,210 @@ struct TriagedFindings: View {
     @State private var showNotes = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if !needsYou.isEmpty || notes.isEmpty {
-                FindingsList(findings: needsYou, expanded: true)
+        VStack(alignment: .leading, spacing: 16) {
+            if needsYou.isEmpty {
+                AllClearView()
+            } else {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(needsYou) { f in
+                        FindingRow(finding: f, prominent: true)
+                    }
+                }
             }
             if !notes.isEmpty {
-                Button {
-                    withAnimation(.easeOut(duration: 0.15)) { showNotes.toggle() }
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 9, weight: .bold))
-                            .rotationEffect(.degrees(showNotes ? 90 : 0))
-                        Text("Probably fine")
-                            .font(.system(size: 12, weight: .semibold))
-                        Text("\(notes.count) lower-risk notes")
-                            .font(.system(size: 11)).foregroundStyle(.secondary)
-                        Spacer()
+                VStack(alignment: .leading, spacing: 8) {
+                    Button {
+                        withAnimation(.easeOut(duration: 0.15)) { showNotes.toggle() }
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundStyle(.secondary)
+                                .rotationEffect(.degrees(showNotes ? 90 : 0))
+                            Text("Probably fine")
+                                .font(.system(size: 12, weight: .semibold))
+                            Text("\(notes.count)")
+                                .font(.system(size: 11, weight: .medium))
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1)
+                                .background(Capsule().fill(Color.primary.opacity(0.07)))
+                            Spacer(minLength: 0)
+                        }
+                        .contentShape(Rectangle())
                     }
-                    .contentShape(Rectangle())
+                    .buttonStyle(.plain)
+                    if showNotes {
+                        VStack(alignment: .leading, spacing: 4) {
+                            ForEach(notes) { f in
+                                FindingRow(finding: f, prominent: false)
+                            }
+                        }
+                    }
                 }
-                .buttonStyle(.plain)
-                if showNotes { FindingsList(findings: notes) }
             }
         }
     }
 }
 
-struct FindingsList: View {
-    let findings: [Finding]
-    var expanded = false
+/// Reassuring empty state for when nothing needs a person.
+struct AllClearView: View {
     @EnvironmentObject var store: ShaktiStore
 
     var body: some View {
-        if findings.isEmpty {
-            VStack(spacing: 6) {
-                Image(systemName: "checkmark.seal").font(.system(size: 24)).foregroundStyle(Theme.clear)
-                Text("Nothing suspicious in the \(Fmt.window(store.since)).")
-                    .font(.callout).foregroundStyle(.secondary)
-            }
-            .frame(maxWidth: .infinity, minHeight: 90)
-        } else {
-            if findings.count <= 4 {
-                rows
-            } else {
-                ScrollView { rows }.frame(height: 300)
-            }
+        VStack(spacing: 8) {
+            Image(systemName: "checkmark.shield.fill")
+                .font(.system(size: 28))
+                .foregroundStyle(Theme.clear)
+            Text("Nothing needs you")
+                .font(.system(size: 13, weight: .semibold))
+            Text(detail)
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
         }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 16)
+    }
+
+    private var detail: String {
+        let mins = store.intervalMinutes
+        let base = "No risky activity in the \(Fmt.window(store.since))."
+        if mins <= 0 { return base }
+        return base + (mins == 60 ? " Shakti checks again every hour." : " Shakti checks again every \(mins) minutes.")
     }
 }
 
-extension FindingsList {
-    private var rows: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            ForEach(findings) { FindingRow(finding: $0, open: expanded) }
-        }
-    }
-}
-
+/// One finding. Collapsed: dot, title and the actions. "Details" shows the
+/// what-to-do sentence, the evidence and the file.
 struct FindingRow: View {
     let finding: Finding
+    /// Needs-you rows show actions inline; quieter notes keep them in Details.
+    let prominent: Bool
     @EnvironmentObject var store: ShaktiStore
-    @State var open = false
+    @State private var open = false
     @State private var hover = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .top, spacing: 8) {
-                Circle().fill(Theme.color(finding.severity)).frame(width: 7, height: 7)
-                    .padding(.top, 4)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(finding.category.replacingOccurrences(of: "_", with: " ").capitalized)
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                    Text(finding.message)
-                        .font(.system(size: 12.5))
-                        .lineLimit(open ? nil : 2)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: 0)
-                if hasDetail {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.tertiary)
-                        .rotationEffect(.degrees(open ? 90 : 0))
+        HStack(alignment: .top, spacing: 8) {
+            Circle()
+                .fill(Theme.color(finding.severity))
+                .frame(width: 8, height: 8)
+                .padding(.top, 5)
+                .help(finding.severity.label)
+            VStack(alignment: .leading, spacing: 8) {
+                Text(finding.message)
+                    .font(.system(size: prominent ? 13 : 12))
+                    .foregroundStyle(.primary)
+                    .lineLimit(open ? nil : 2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if open { details }
+                if prominent || open {
+                    actionBar
+                } else {
+                    HStack {
+                        Spacer(minLength: 0)
+                        detailsToggle
+                    }
                 }
             }
-            if open { detail }
         }
-        .padding(.horizontal, 10).padding(.vertical, 8)
-        .background(RoundedRectangle(cornerRadius: 8).fill(hover || open ? Theme.card : .clear))
-        .contentShape(Rectangle())
+        .padding(prominent ? 12 : 8)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(prominent || open || hover ? Theme.card : Color.clear)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(Color.primary.opacity(prominent ? 0.06 : 0), lineWidth: 1)
+        )
         .onHover { hover = $0 }
-        .onTapGesture { withAnimation(.easeOut(duration: 0.15)) { open.toggle() } }
     }
 
-    private var hasDetail: Bool { true }  // every row has actions
+    // ── Actions ──
 
-    @ViewBuilder private var detail: some View {
-        VStack(alignment: .leading, spacing: 6) {
+    private var actionBar: some View {
+        HStack(spacing: 8) {
+            if finding.isConfigChange {
+                Button("Accept change") {
+                    Task { await store.acceptChanges() }
+                }
+                .buttonStyle(.borderedProminent)
+                .help("This change was yours. Make it the new normal.")
+            } else {
+                Button("Fix with Claude") {
+                    store.fixWithClaude(finding)
+                }
+                .buttonStyle(.borderedProminent)
+                .help("Opens Claude Code with this finding. It explains, proposes a fix and waits for your OK.")
+            }
+            Button("Looks fine") {
+                withAnimation(.easeOut(duration: 0.15)) { store.looksFine(finding) }
+            }
+            .buttonStyle(.bordered)
+            .help("Hide this finding from now on.")
+            Spacer(minLength: 0)
+            detailsToggle
+        }
+        .controlSize(.small)
+    }
+
+    private var detailsToggle: some View {
+        Button {
+            withAnimation(.easeOut(duration: 0.15)) { open.toggle() }
+        } label: {
+            HStack(spacing: 4) {
+                Text(open ? "Less" : "Details")
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8, weight: .bold))
+                    .rotationEffect(.degrees(open ? 180 : 0))
+            }
+            .font(.system(size: 11))
+            .foregroundStyle(.secondary)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    // ── Details ──
+
+    private var details: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let fix = finding.fix, !fix.isEmpty {
+                (Text("What to do: ").fontWeight(.semibold) + Text(fix))
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if let ev = finding.evidence, !ev.isEmpty {
                 Text(ev)
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(.secondary)
+                    .lineLimit(4)
+                    .truncationMode(.tail)
                     .textSelection(.enabled)
                     .padding(8)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.05)))
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(Color.primary.opacity(0.05))
+                    )
             }
-            if let fix = finding.fix, !fix.isEmpty {
-                HStack(alignment: .top, spacing: 6) {
-                    Image(systemName: "arrow.right.circle.fill")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.green)
-                        .padding(.top, 1)
-                    Text(fix)
-                        .font(.system(size: 11.5))
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            HStack(spacing: 12) {
+            HStack(spacing: 8) {
                 if let file = finding.file {
                     Button {
                         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: file)])
                     } label: {
-                        Label(shortPath(file) + (finding.line.map { ":\($0)" } ?? ""), systemImage: "folder")
-                            .lineLimit(1).truncationMode(.middle)
+                        Text(shortPath(file) + (finding.line.map { ":\($0)" } ?? ""))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
                     }
+                    .buttonStyle(.link)
+                    .help("Show in Finder")
                 }
                 Spacer(minLength: 0)
                 Button {
@@ -271,43 +375,12 @@ struct FindingRow: View {
                 } label: {
                     Image(systemName: "doc.on.doc")
                 }
-                .help("Copy")
+                .buttonStyle(.borderless)
+                .foregroundStyle(.secondary)
+                .help("Copy finding")
             }
-            .buttonStyle(.borderless)
             .font(.system(size: 11))
-            actions
         }
-        .padding(.leading, 15)
-    }
-
-    /// Resolve it right here: fix it, accept it, or mark it fine.
-    private var actions: some View {
-        HStack(spacing: 8) {
-            if finding.isConfigChange {
-                Button {
-                    Task { await store.acceptChanges() }
-                } label: {
-                    Label("Accept change", systemImage: "checkmark.circle")
-                }
-                .help("This change was yours. Make it the new normal.")
-            } else {
-                Button {
-                    store.fixWithClaude(finding)
-                } label: {
-                    Label("Fix with Claude", systemImage: "wand.and.stars")
-                }
-                .help("Opens Claude Code with this finding. It explains, proposes a fix and waits for your OK.")
-            }
-            Button {
-                withAnimation { store.looksFine(finding) }
-            } label: {
-                Label("Looks fine", systemImage: "hand.thumbsup")
-            }
-            .help("Hide this finding from now on.")
-            Spacer(minLength: 0)
-        }
-        .buttonStyle(ActionButtonStyle())
-        .padding(.top, 2)
     }
 
     private var copyText: String {
@@ -320,90 +393,137 @@ struct FindingRow: View {
 
     private func shortPath(_ p: String) -> String {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
-        return p.hasPrefix(home) ? "~" + p.dropFirst(home.count) : p
+        return p.hasPrefix(home) ? "~" + String(p.dropFirst(home.count)) : p
     }
 }
 
-// ─── Machine ────────────────────────────────────────────────────────────────
+// ─── This Mac (compact) ─────────────────────────────────────────────────────
 
-struct MachineCard: View {
+/// One quiet line (memory · CPU · ports); click for meters and details.
+struct SystemStatusRow: View {
     let stats: SystemStats
     let ports: String?
+    @State private var open = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("This Mac").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
-                Spacer()
-                Text("up \(stats.uptime)").font(.system(size: 11)).foregroundStyle(.tertiary)
+            Button {
+                withAnimation(.easeOut(duration: 0.15)) { open.toggle() }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "desktopcomputer")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                    Text(summary)
+                        .font(.system(size: 11))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(.tertiary)
+                        .rotationEffect(.degrees(open ? 90 : 0))
+                }
+                .contentShape(Rectangle())
             }
-            meter(label: "Memory",
-                  value: stats.usedMemGB / max(stats.totalMemGB, 1),
-                  text: String(format: "%.0f of %.0f GB", stats.usedMemGB, stats.totalMemGB),
-                  color: pressureColor)
-            meter(label: "CPU load",
-                  value: min(stats.loadPerCore, 1),
-                  text: String(format: "%.2f per core", stats.loadPerCore),
-                  color: stats.loadPerCore > 0.8 ? Theme.color(.high) : Theme.accent)
-            if let top = stats.topProcs.first {
-                row(icon: "flame", text: "Busiest: \(top.name) · \(Int(top.cpu))% CPU · \(Int(top.memMB)) MB")
-            }
-            if let ports {
-                row(icon: "dot.radiowaves.left.and.right", text: ports)
+            .buttonStyle(.plain)
+            .help("This Mac")
+
+            if open {
+                VStack(alignment: .leading, spacing: 8) {
+                    meter(label: "Memory",
+                          value: stats.usedMemGB / max(stats.totalMemGB, 1),
+                          text: String(format: "%.0f of %.0f GB", stats.usedMemGB, stats.totalMemGB),
+                          color: pressureColor)
+                    meter(label: "CPU load",
+                          value: min(stats.loadPerCore, 1),
+                          text: String(format: "%.2f per core", stats.loadPerCore),
+                          color: stats.loadPerCore > 0.8 ? Theme.color(.high) : Color.secondary)
+                    if let top = stats.topProcs.first {
+                        detailLine("Busiest: \(top.name) · \(Int(top.cpu))% CPU · \(Int(top.memMB)) MB")
+                    }
+                    if let ports {
+                        detailLine(ports)
+                    }
+                    detailLine("Up \(stats.uptime)")
+                }
+                .padding(12)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.card))
             }
         }
-        .padding(10)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Theme.card))
+    }
+
+    private var summary: String {
+        var parts = [
+            String(format: "Memory %.0f/%.0f GB", stats.usedMemGB, stats.totalMemGB),
+            String(format: "CPU %.1f/core", stats.loadPerCore),
+        ]
+        if let n = portCount { parts.append(n == 1 ? "1 port" : "\(n) ports") }
+        return parts.joined(separator: " · ")
+    }
+
+    /// "10 listening: ..." → 10
+    private var portCount: Int? {
+        guard let ports, let first = ports.split(separator: " ").first else { return nil }
+        return Int(first)
     }
 
     private var pressureColor: Color {
         switch stats.memPressure {
         case "critical": return Theme.color(.critical)
         case "warn": return Theme.color(.high)
-        default: return Theme.accent
+        default: return Color.secondary
         }
     }
 
     private func meter(label: String, value: Double, text: String, color: Color) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Text(label).font(.system(size: 11.5))
+                Text(label).font(.system(size: 11))
                 Spacer()
                 Text(text).font(.system(size: 11)).foregroundStyle(.secondary).monospacedDigit()
             }
             GeometryReader { g in
                 ZStack(alignment: .leading) {
-                    Capsule().fill(Color.primary.opacity(0.07))
-                    Capsule().fill(color).frame(width: max(4, g.size.width * min(max(value, 0), 1)))
+                    Capsule().fill(Color.primary.opacity(0.08))
+                    Capsule().fill(color.opacity(0.7))
+                        .frame(width: max(4, g.size.width * CGFloat(min(max(value, 0), 1))))
                 }
             }
-            .frame(height: 5)
+            .frame(height: 4)
         }
     }
 
-    private func row(icon: String, text: String) -> some View {
-        Label {
-            Text(text).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(2)
-        } icon: {
-            Image(systemName: icon).font(.system(size: 10)).foregroundStyle(.tertiary)
-        }
+    private func detailLine(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 11))
+            .foregroundStyle(.secondary)
+            .lineLimit(3)
+            .fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled)
     }
 }
 
 // ─── Error ──────────────────────────────────────────────────────────────────
 
-struct ErrorCard: View {
+struct ErrorBanner: View {
     let message: String
 
     var body: some View {
-        Label {
-            Text(message).font(.system(size: 12)).fixedSize(horizontal: false, vertical: true)
-        } icon: {
-            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.color(.high))
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 12))
+                .foregroundStyle(Theme.color(.high))
+                .padding(.top, 1)
+            Text(message)
+                .font(.system(size: 12))
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
         }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Theme.color(.high).opacity(0.10)))
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.card))
     }
 }
 
@@ -417,7 +537,7 @@ struct FooterView: View {
     @State private var atLogin = LoginItem.isEnabled
 
     var body: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: 16) {
             Button {
                 store.openFullReport()
             } label: {
@@ -450,6 +570,7 @@ struct FooterView: View {
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
+            .help("Settings")
 
             Button {
                 NSApp.terminate(nil)
@@ -462,16 +583,6 @@ struct FooterView: View {
         .foregroundStyle(.secondary)
         .onChange(of: since) { _ in Task { await store.scan() } }
         .onChange(of: interval) { _ in store.reschedule() }
-        .onChange(of: atLogin) { LoginItem.set($0) }
-    }
-}
-
-struct ActionButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: 11, weight: .medium))
-            .padding(.horizontal, 9).padding(.vertical, 4)
-            .background(Capsule().fill(Theme.accent.opacity(configuration.isPressed ? 0.25 : 0.12)))
-            .foregroundStyle(Theme.accent)
+        .onChange(of: atLogin) { on in LoginItem.set(on) }
     }
 }

@@ -11,11 +11,12 @@ import {
   CLAUDE_DIR, CONFIG_PATH, INTEGRITY_PATH, ShaktiConfig,
   isDir, isFile, readJson, safeRead, sha, stableStringify, tilde, walk,
 } from "./common";
+export const LAUNCH_DIRS = [`${process.env.HOME ?? ""}/Library/LaunchAgents`, "/Library/LaunchAgents", "/Library/LaunchDaemons"];
 import { Inventory, collectInventory, relIn, resolveHookScripts, stableTaskJson } from "./inventory";
 
 export type ItemKind =
   | "settings" | "mcp" | "plugin" | "hook-script" | "task" | "config" | "watched"
-  | "claude-md" | "rule" | "skill" | "command" | "agent" | "project";
+  | "claude-md" | "rule" | "skill" | "command" | "agent" | "project" | "launch";
 
 export interface Item { kind: ItemKind; group: string; name: string; hash: string; project?: string }
 
@@ -116,6 +117,15 @@ export function collectItems(config: ShaktiConfig, inv: Inventory = collectInven
     add({ kind: f.kind, group: f.group, name: relIn(base, f.path), hash, project: projectOf(f.group) });
   }
 
+  // Persistence: anything that starts itself at login or boot.
+  for (const dir of LAUNCH_DIRS) {
+    for (const f of walk(dir, { depth: 1, max: 300 })) {
+      if (!f.endsWith(".plist")) continue;
+      const hash = fileHash(f);
+      if (hash !== null) add({ kind: "launch", group: tilde(dir), name: f.split("/").pop()!, hash });
+    }
+  }
+
   if (isFile(CONFIG_PATH)) {
     // "ignore" is the menu bar app's "Looks fine" list; it changes often and only hides
     // findings (the audit reports how many it hid). Trust lists stay integrity-checked.
@@ -199,7 +209,9 @@ export function diffBaseline(old: Record<string, string>, current: Item[]): Drif
   const knownProject = (root: string) => key({ kind: "project", group: tilde(root), name: "(known)" }) in old;
   const newProjects = new Map<string, { kind: ItemKind; name: string }[]>();
   const goneProjects: string[] = [];
-  const cur = new Map(current.map((i) => [key(i), i]));
+  const oldKinds = new Set(Object.keys(old).map((k) => k.split(SEP)[0]));
+  // A baseline written before a kind existed shouldn't report all of it as "added".
+  const cur = new Map(current.filter((i) => oldKinds.has(i.kind) || i.kind !== "launch").map((i) => [key(i), i]));
   let changes = 0;
 
   for (const [k, i] of cur) {
@@ -240,7 +252,7 @@ export function diffBaseline(old: Record<string, string>, current: Item[]): Drif
 export const KIND_LABEL: Record<ItemKind, string> = {
   settings: "Settings", mcp: "MCP servers", plugin: "Plugin", "hook-script": "Hook scripts", task: "Scheduled tasks",
   config: "Shakti config", watched: "Watched files", "claude-md": "CLAUDE.md", rule: "Rules", skill: "Skills",
-  command: "Commands", agent: "Agents", project: "Project",
+  command: "Commands", agent: "Agents", project: "Project", launch: "Login/background jobs",
 };
 
 export function describeGroup(d: DriftGroup, max = 6): string {

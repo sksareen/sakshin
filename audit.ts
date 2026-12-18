@@ -31,6 +31,7 @@ import {
   hostMatches, isLocalHost, listSome, loadConfig, mask, plural, safeRead, snippet, tilde, urlHosts, walk,
 } from "./lib/common";
 import { HookRef, McpRef, collectInventory, projectName, resolveHookScripts, taskPromptText } from "./lib/inventory";
+import { auditMachine, DB_PORTS } from "./lib/machine";
 import { KIND_LABEL, collectItems, describeGroup, diffBaseline, readBaseline, writeBaseline } from "./lib/baseline";
 import {
   NetUse, SecretRef, Tier, analyzeBash, externalHosts, findEncodedText, findHidden, scanInjection,
@@ -223,6 +224,10 @@ function auditIntegrity() {
       what = wholeNew ? `New plugin since baseline: ${g.group}` : `Plugin ${g.group} changed since baseline`;
       if (!wholeNew && !behavioural) severity = "MEDIUM";
       if (g.removed.includes("(version)")) { what = `Plugin removed since baseline: ${g.group}`; severity = "LOW"; }
+    }
+    if (g.kind === "launch") {
+      if (g.added.length) what = `New login/background job${g.added.length > 1 ? "s" : ""} (${g.group})`;
+      if (!g.added.length && !g.modified.length) { severity = "LOW"; what = `Login/background job removed (${g.group})`; }
     }
     if (g.kind === "mcp" && g.added.length && !g.modified.length && !g.removed.length) {
       what = `New MCP server${g.added.length > 1 ? "s" : ""} since baseline (${g.group})`;
@@ -802,6 +807,17 @@ function auditSessionLogs() {
       if (n.pipeToShell && !pipeInstalls.has(hostList)) pipeInstalls.set(hostList, { evidence, file: sessionFile, line });
       if (!n.upload && !n.raw) return;
 
+      if (sameCmd.length && sameCmd.every((s) => !s.high) && !n.dropHost && !n.raw) {
+        // `source .env && curl -H "Authorization: Bearer $KEY" https://api…` is how API keys are used.
+        report({
+          severity: "LOW", category: "SECRETS", file: sessionFile, line,
+          message: `A .env secret was used to call ${hostList}`,
+          evidence,
+          fix: "Normal if that's your API. Worth a look only if you don't recognise the host.",
+        });
+        correlatedHosts.add(hostList);
+        return;
+      }
       if (sameCmd.length) {
         report({
           severity: "CRITICAL", category: "EXFIL", file: sessionFile, line,
@@ -1173,7 +1189,15 @@ function auditPorts() {
   });
 
   // Single collapsed warning for exposed ports
-  const exposedPorts = ports.filter((p) => exposedSet.has(p.port));
+  const exposedDbs = ports.filter((p) => exposedSet.has(p.port) && DB_PORTS[p.port]);
+  if (exposedDbs.length) {
+    report({
+      severity: "MEDIUM", category: "PORTS",
+      message: `Database open to your network: ${exposedDbs.map((p) => `${DB_PORTS[p.port]} :${p.port} (${p.process})`).join(", ")}`,
+      fix: "Anyone on the same Wi-Fi can try to log in. Publish it on 127.0.0.1 only (Docker: \"127.0.0.1:5434:5432\").",
+    });
+  }
+  const exposedPorts = ports.filter((p) => exposedSet.has(p.port) && !DB_PORTS[p.port]);
   if (exposedPorts.length > 0) {
     report({
       severity: "LOW",
@@ -1199,6 +1223,7 @@ auditSessionLogs();
 auditMemory();
 auditAgentcraft();
 auditPorts();
+for (const f of auditMachine()) report(f);
 
 // ─── Post-process: ignore rules, dedupe, flood caps ─────────────────────────
 
