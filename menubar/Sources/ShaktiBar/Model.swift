@@ -226,6 +226,27 @@ enum ShaktiConfigFile {
     }
 }
 
+// ─── Flags for attic (~/.attic/flags/shakti.json) ───────────────────────────
+
+/// After each scan, the findings about one agent chat go where `attic work` reads them, so a chat
+/// Shakti flags high or critical shows as stopped there (and in Point's Projects tab). Written only
+/// when attic's folder exists; holds the chat id, severity and message, no evidence.
+enum AtticFlags {
+    static func write(_ r: AuditReport) {
+        let dir = "\(ShaktiRunner.home)/.attic"
+        guard FileManager.default.fileExists(atPath: dir) else { return }
+        let flags: [[String: String]] = r.findings.compactMap { f in
+            guard let file = f.file, file.hasSuffix(".jsonl") else { return nil }
+            let chat = ((file as NSString).lastPathComponent as NSString).deletingPathExtension
+            return ["chat": chat, "severity": f.severity.rawValue.lowercased(), "category": f.category, "note": f.message]
+        }
+        let obj: [String: Any] = ["tool": "shakti", "written_at": ISO8601DateFormatter().string(from: Date()), "flags": flags]
+        guard let data = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys]) else { return }
+        try? FileManager.default.createDirectory(atPath: "\(dir)/flags", withIntermediateDirectories: true)
+        try? data.write(to: URL(fileURLWithPath: "\(dir)/flags/shakti.json"), options: .atomic)
+    }
+}
+
 // ─── Store ──────────────────────────────────────────────────────────────────
 
 @MainActor
@@ -283,6 +304,7 @@ final class ShaktiStore: ObservableObject {
             lastScan = Date()
             error = nil
             notifyNew(r)
+            AtticFlags.write(r)
         } catch {
             self.error = error.localizedDescription
         }
