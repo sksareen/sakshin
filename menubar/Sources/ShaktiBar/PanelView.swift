@@ -6,6 +6,7 @@ import SwiftUI
 
 struct PanelView: View {
     @EnvironmentObject var store: ShaktiStore
+    @EnvironmentObject var activity: ActivityMonitor
     @AppStorage("showInfo") private var showInfo = false
     @State private var contentHeight: CGFloat = 120
 
@@ -38,7 +39,12 @@ struct PanelView: View {
         .frame(width: 360)
         .background(Color(nsColor: .windowBackgroundColor))
         .tint(Theme.accent)
+        .onAppear { activity.panel(open: true) }
+        .onDisappear { activity.panel(open: false) }
     }
+
+    /// Up top when the Mac is hot or the disk is low; otherwise under the findings.
+    private var activityFirst: Bool { activity.heat >= .hot || activity.diskLevel > 0 }
 
     /// Header + footer take about 120pt; keep the whole panel near 560pt and
     /// never taller than the screen it opens on.
@@ -52,10 +58,12 @@ struct PanelView: View {
             if let err = store.error {
                 ErrorBanner(message: err)
             }
+            if activityFirst { ActivityCard() }
             if let r = store.report {
                 let items = visible(r)
                 TriagedFindings(needsYou: items.filter { $0.needsYou },
                                 notes: items.filter { !$0.needsYou })
+                if !activityFirst { ActivityCard() }
                 if let sys = r.system {
                     SystemStatusRow(stats: sys, ports: r.portsLine)
                 }
@@ -436,13 +444,6 @@ struct SystemStatusRow: View {
                           value: stats.usedMemGB / max(stats.totalMemGB, 1),
                           text: String(format: "%.0f of %.0f GB", stats.usedMemGB, stats.totalMemGB),
                           color: pressureColor)
-                    meter(label: "CPU load",
-                          value: min(stats.loadPerCore, 1),
-                          text: String(format: "%.2f per core", stats.loadPerCore),
-                          color: stats.loadPerCore > 0.8 ? Theme.color(.high) : Color.secondary)
-                    if let top = stats.topProcs.first, top.cpu >= 40 {
-                        detailLine("Busiest: \(top.name) · \(Int(top.cpu))% CPU · \(Int(top.memMB)) MB")
-                    }
                     if let ports {
                         detailLine(shortPorts(ports))
                     }
@@ -456,7 +457,6 @@ struct SystemStatusRow: View {
     private var summary: String {
         var parts = [
             String(format: "Memory %.0f/%.0f GB", stats.usedMemGB, stats.totalMemGB),
-            String(format: "CPU %.1f/core", stats.loadPerCore),
         ]
         if let n = portCount { parts.append(n == 1 ? "1 port" : "\(n) ports") }
         return parts.joined(separator: " · ")

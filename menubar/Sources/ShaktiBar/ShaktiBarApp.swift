@@ -4,23 +4,38 @@ import SwiftUI
 @main
 struct ShaktiBarApp: App {
     @StateObject private var store = ShaktiStore()
+    @StateObject private var activity = ActivityMonitor()
 
     var body: some Scene {
         MenuBarExtra {
             PanelView()
                 .environmentObject(store)
+                .environmentObject(activity)
         } label: {
-            MenuBarLabel(store: store)
+            MenuBarLabel(store: store, activity: activity)
         }
         .menuBarExtraStyle(.window)
     }
 }
 
 /// A shield in the menu bar: checked when clear, a count when something needs a look.
+/// A flame joins it while the Mac runs hot, and free space while the disk is low.
 struct MenuBarLabel: View {
     @ObservedObject var store: ShaktiStore
+    @ObservedObject var activity: ActivityMonitor
 
     var body: some View {
+        shield
+        if activity.heat >= .hot {
+            Image(systemName: "flame.fill")
+        }
+        if activity.diskLevel > 0, let free = activity.diskFree {
+            Image(systemName: "internaldrive")
+            Text(ActivityMonitor.gb(free))
+        }
+    }
+
+    @ViewBuilder private var shield: some View {
         if store.report == nil {
             Image(systemName: store.error == nil ? "shield" : "shield.slash")
         } else if store.attentionCount > 0 {

@@ -354,6 +354,22 @@ final class ShaktiStore: ObservableObject {
         openCommandFile(script, name: "shakti-fix.command")
     }
 
+    /// "Free up space…": Claude finds what's big and safe to clear, and asks before deleting.
+    func freeUpSpace(free: Int64) {
+        let brief = """
+        My Mac's disk has only \(ActivityMonitor.gb(free)) free. Measure the usual space hogs (caches, build \
+        folders, node_modules and target dirs in ~/coding, Docker, model weights, simulators, Downloads, Trash) \
+        with du, and show me the biggest ones in a short table with what each is and whether it's safe to clear. \
+        Don't delete anything until I say which ones.
+        """
+        let script = """
+        #!/bin/zsh -l
+        cd ~
+        claude \(shellQuote(brief))
+        """
+        openCommandFile(script, name: "shakti-space.command")
+    }
+
     private func openCommandFile(_ script: String, name: String) {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
         do {
