@@ -197,3 +197,84 @@ export const DB_PORTS: Record<number, string> = {
   5432: "Postgres", 5433: "Postgres", 5434: "Postgres", 54322: "Supabase Postgres", 3306: "MySQL",
   6379: "Redis", 27017: "MongoDB", 9200: "Elasticsearch", 11211: "Memcached", 5672: "RabbitMQ", 8086: "InfluxDB",
 };
+
+// ─── Developer hygiene (local files only) ───────────────────────────────────
+
+/** True when an SSH private key file has no passphrase. Never returns key material. */
+export function sshKeyUnencrypted(text: string): boolean {
+  if (/-----BEGIN OPENSSH PRIVATE KEY-----/.test(text)) {
+    const b64 = text.replace(/-----[^-]+-----/g, "").replace(/\s+/g, "");
+    const head = Buffer.from(b64.slice(0, 200), "base64").toString("latin1");
+    // openssh-key-v1\0 <u32 len>"none" means unencrypted.
+    return /openssh-key-v1\0[\s\S]{4}none/.test(head);
+  }
+  if (/-----BEGIN (?:RSA|EC|DSA) PRIVATE KEY-----/.test(text)) return !/Proc-Type:\s*4,ENCRYPTED/.test(text);
+  if (/-----BEGIN PRIVATE KEY-----/.test(text)) return true;  // PKCS#8 unencrypted
+  return false;
+}
+
+export function auditDevHygiene(projects: string[]): Finding[] {
+  const out: Finding[] = [];
+  const ls = (d: string) => { try { return readdirSync(d); } catch { return [] as string[]; } };
+  const read = (p: string) => { try { return readFileSync(p, "utf-8"); } catch { return null; } };
+
+  // SSH keys without a passphrase: anything that can read ~/.ssh can use them.
+  const bare: string[] = [];
+  for (const n of ls(join(HOME, ".ssh"))) {
+    if (n.endsWith(".pub") || /^(known_hosts|config|authorized_keys)/.test(n)) continue;
+    const t = read(join(HOME, ".ssh", n));
+    if (t && t.length < 20_000 && sshKeyUnencrypted(t)) bare.push(n);
+  }
+  if (bare.length) {
+    out.push({
+      severity: "MEDIUM", category: "MACHINE",
+      message: `SSH key${bare.length > 1 ? "s" : ""} without a passphrase: ${bare.slice(0, 4).join(", ")}`,
+      file: join(HOME, ".ssh"),
+      fix: "Add one with `ssh-keygen -p -f ~/.ssh/<key>` and let the macOS keychain remember it (UseKeychain yes, AddKeysToAgent yes).",
+    });
+  }
+
+  // npm install scripts are how the Shai-Hulud worms spread.
+  const npmrc = read(join(HOME, ".npmrc")) ?? "";
+  if (!/^\s*ignore-scripts\s*=\s*true/m.test(npmrc)) {
+    out.push({
+      severity: "LOW", category: "MACHINE",
+      message: "npm runs package install scripts automatically",
+      fix: "`npm config set ignore-scripts true` blocks the install-script route npm worms use; allow scripts per project when a package needs them.",
+    });
+  }
+
+  // Editor tasks that run on folder open: the newer worm persistence trick.
+  const autoRun: string[] = [];
+  const committedEnv: string[] = [];
+  for (const p of projects.slice(0, 150)) {
+    for (const ed of [".vscode", ".cursor"]) {
+      const t = read(join(p, ed, "tasks.json"));
+      if (t && /"runOn"\s*:\s*"folderOpen"/.test(t)) autoRun.push(`${p.replace(HOME, "~")}/${ed}/tasks.json`);
+    }
+    // .env committed to git (tracked, not just present).
+    if (ls(p).includes(".git")) {
+      try {
+        const tracked = execSync("git ls-files -- .env '.env.*' '*/.env' '*/.env.*'", { cwd: p, encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"], timeout: 4_000 })
+          .split("\n").filter((f) => f && !/\.(example|sample|template|dist|defaults)$/.test(f));
+        if (tracked.length) committedEnv.push(`${p.replace(HOME, "~")} (${tracked.slice(0, 2).join(", ")})`);
+      } catch { /* not a repo / git missing */ }
+    }
+  }
+  if (autoRun.length) {
+    out.push({
+      severity: "MEDIUM", category: "MACHINE",
+      message: `Editor task runs automatically when a folder opens: ${autoRun.slice(0, 3).join(", ")}`,
+      file: autoRun[0].replace(/^~/, HOME),
+      fix: "Check the task's command. If you didn't add it, delete it: npm worms plant these to survive a cleanup.",
+    });
+  }
+  if (committedEnv.length) {
+    out.push({
+      severity: "MEDIUM", category: "MACHINE",
+      message: `.env file committed to git in ${committedEnv.length} repo${committedEnv.length > 1 ? "s" : ""}: ${committedEnv.slice(0, 3).join("; ")}`,
+      fix: "`git rm --cached .env`, add it to .gitignore, and rotate any key that was ever pushed.",
+    });
+  }
+  return out;
+}

@@ -31,7 +31,7 @@ import {
   hostMatches, isLocalHost, listSome, loadConfig, mask, plural, safeRead, snippet, tilde, urlHosts, walk,
 } from "./lib/common";
 import { HookRef, McpRef, collectInventory, projectName, resolveHookScripts, taskPromptText } from "./lib/inventory";
-import { auditMachine, DB_PORTS } from "./lib/machine";
+import { auditDevHygiene, auditMachine, DB_PORTS } from "./lib/machine";
 import { KIND_LABEL, collectItems, describeGroup, diffBaseline, readBaseline, writeBaseline } from "./lib/baseline";
 import {
   NetUse, SecretRef, Tier, analyzeBash, externalHosts, findEncodedText, findHidden, scanInjection,
@@ -324,6 +324,20 @@ function auditSettings() {
         fix: "Narrow the rule to the specific commands you need (e.g. Bash(npm run test:*)).",
       });
     }
+  }
+  // Deny rules are the only enforced way to keep Claude out of secrets (CLAUDE.md is advisory).
+  const userLayers = INV.settings.filter((l) => !l.projectRoot && l.json && typeof l.json === "object");
+  const denies = userLayers.flatMap((l) => Array.isArray(l.json.permissions?.deny) ? l.json.permissions.deny.map(String) : []);
+  const guardsEnv = denies.some((d: string) => /\.env/.test(d));
+  const guardsSsh = denies.some((d: string) => /\.ssh/.test(d));
+  const sandboxOn = userLayers.some((l) => l.json.sandbox?.enabled === true);
+  if (!guardsEnv || !guardsSsh) {
+    const missing = [!guardsEnv && ".env files", !guardsSsh && "~/.ssh"].filter(Boolean).join(" and ");
+    report({
+      severity: "LOW", category: "PERMISSIONS",
+      message: `Claude Code can read ${missing} without asking`,
+      fix: `Add to permissions.deny in ~/.claude/settings.json: "Read(**/.env*)", "Read(~/.ssh/**)"${sandboxOn ? "" : ", and turn on the Bash sandbox (/sandbox) so shell commands can't read them either"}.`,
+    });
   }
   report({
     severity: "INFO", category: "PERMISSIONS",
@@ -1237,6 +1251,7 @@ auditMemory();
 auditAgentcraft();
 auditPorts();
 for (const f of auditMachine()) report(f);
+for (const f of auditDevHygiene(INV.projects)) report(f);
 
 // ─── Post-process: ignore rules, dedupe, flood caps ─────────────────────────
 

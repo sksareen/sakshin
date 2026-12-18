@@ -437,7 +437,8 @@ describe("self-flagging", () => {
     accept(home);
     const r = audit(home);
     assert.match(find(r.findings, "SESSIONS", /tool calls/)[0].message, new RegExp(`${files.length * 3} tool calls`));
-    const noisy = r.findings.filter((f) => f.severity !== "INFO");
+    // Only session-derived findings matter here; machine/settings posture of an empty HOME is not.
+    const noisy = r.findings.filter((f) => f.severity !== "INFO" && !["MACHINE", "PERMISSIONS"].includes(f.category));
     assert.deepEqual(noisy, [], show(noisy));
   });
 

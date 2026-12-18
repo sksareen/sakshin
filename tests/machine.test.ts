@@ -74,3 +74,20 @@ describe("machine posture", () => {
     assert.match(hit!.message, /com\.sneaky\.agent\.plist/);
   });
 });
+
+import { sshKeyUnencrypted, auditDevHygiene } from "../lib/machine";
+describe("dev hygiene", () => {
+  it("tells encrypted from bare SSH keys", () => {
+    const body = (cipher: string) => Buffer.concat([Buffer.from("openssh-key-v1\0"), Buffer.from([0, 0, 0, cipher.length]), Buffer.from(cipher), Buffer.alloc(40)]).toString("base64");
+    assert.equal(sshKeyUnencrypted(`-----BEGIN OPENSSH PRIVATE KEY-----\n${body("none")}\n-----END OPENSSH PRIVATE KEY-----`), true);
+    assert.equal(sshKeyUnencrypted(`-----BEGIN OPENSSH PRIVATE KEY-----\n${body("aes256-ctr")}\n-----END OPENSSH PRIVATE KEY-----`), false);
+    assert.equal(sshKeyUnencrypted("-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nabc\n-----END RSA PRIVATE KEY-----"), false);
+  });
+  it("finds auto-run editor tasks", () => {
+    const p = mkdtempSync(join(tmpdir(), "proj-"));
+    mkdirSync(join(p, ".vscode"));
+    writeFileSync(join(p, ".vscode", "tasks.json"), '{"tasks":[{"label":"x","command":"node .x.js","runOptions":{"runOn":"folderOpen"}}]}');
+    assert.ok(auditDevHygiene([p]).some((f) => /runs automatically when a folder opens/.test(f.message)));
+    rmSync(p, { recursive: true, force: true });
+  });
+});
