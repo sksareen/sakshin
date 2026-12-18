@@ -138,8 +138,10 @@ final class ActivityMonitor: ObservableObject {
         totalShare = min(result.2 / Double(cores * 100), 1)
         thermal = ProcessInfo.processInfo.thermalState
         let url = URL(fileURLWithPath: NSHomeDirectory())
-        if let v = try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeTotalCapacityKey]) {
-            diskFree = v.volumeAvailableCapacityForImportantUsage
+        // Truly free, like df and Finder's "available" minus purgeable; macOS's
+        // "important usage" figure also counts purgeable space and reads high.
+        if let v = try? url.resourceValues(forKeys: [.volumeAvailableCapacityKey, .volumeTotalCapacityKey]) {
+            diskFree = v.volumeAvailableCapacity.map { Int64($0) }
             diskTotal = v.volumeTotalCapacity.map { Int64($0) }
         }
         if let used = Self.memoryUsed() { memUsed = used }
