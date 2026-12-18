@@ -543,7 +543,7 @@ struct FooterView: View {
     @AppStorage("since") private var since = "24h"
     @AppStorage("intervalMinutes") private var interval = 15
     @AppStorage("showInfo") private var showInfo = false
-    @AppStorage(BarMetric.key) private var barMetric = BarMetric.none.rawValue
+    @AppStorage(BarMetric.key) private var barMetrics = ""
     @State private var atLogin = LoginItem.isEnabled
 
     var body: some View {
@@ -568,8 +568,12 @@ struct FooterView: View {
                     Text("Hour").tag(60)
                     Text("Only when I ask").tag(0)
                 }
-                Picker("Menu bar shows", selection: $barMetric) {
-                    ForEach(BarMetric.allCases) { Text($0.label).tag($0.rawValue) }
+                Menu("Show in menu bar") {
+                    ForEach(BarMetric.allCases) { m in
+                        Toggle(m.label, isOn: Binding(
+                            get: { barMetrics.split(separator: ",").contains(Substring(m.rawValue)) },
+                            set: { _ in BarMetric.toggle(m); barMetrics = UserDefaults.standard.string(forKey: BarMetric.key) ?? "" }))
+                    }
                 }
                 Toggle("Show info findings", isOn: $showInfo)
                 Divider()

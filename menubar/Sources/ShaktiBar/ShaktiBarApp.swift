@@ -15,23 +15,35 @@ struct ShaktiBarApp: App {
     }
 }
 
-/// What the menu bar shows next to the shield.
+/// What the menu bar shows next to the shield: any combination, or none.
 enum BarMetric: String, CaseIterable, Identifiable {
-    case none, cpu, memory, storage
-    static let key = "barMetric"
+    case cpu, memory, storage
+    static let key = "barMetrics"
     var id: String { rawValue }
 
     var label: String {
         switch self {
-        case .none: return "Shield only"
         case .cpu: return "CPU"
         case .memory: return "Memory"
         case .storage: return "Storage"
         }
     }
 
-    static var current: BarMetric {
-        BarMetric(rawValue: UserDefaults.standard.string(forKey: key) ?? "") ?? .none
+    /// Stored as "cpu,storage"; empty means shield only.
+    static var selected: Set<BarMetric> {
+        let raw = UserDefaults.standard.string(forKey: key) ?? ""
+        return Set(raw.split(separator: ",").compactMap { BarMetric(rawValue: String($0)) })
+    }
+
+    static func toggle(_ m: BarMetric) {
+        var s = selected
+        if s.contains(m) { s.remove(m) } else { s.insert(m) }
+        save(s)
+    }
+
+    static func save(_ s: Set<BarMetric>) {
+        let ordered = allCases.filter { s.contains($0) }.map(\.rawValue)
+        UserDefaults.standard.set(ordered.joined(separator: ","), forKey: key)
     }
 }
 
@@ -92,11 +104,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let header = NSMenuItem(title: "Show in menu bar", action: nil, keyEquivalent: "")
         header.isEnabled = false
         menu.addItem(header)
+        let selected = BarMetric.selected
+        let none = NSMenuItem(title: "Shield only", action: #selector(shieldOnly), keyEquivalent: "")
+        none.target = self
+        none.state = selected.isEmpty ? .on : .off
+        none.indentationLevel = 1
+        menu.addItem(none)
         for m in BarMetric.allCases {
             let mi = NSMenuItem(title: m.label, action: #selector(pickMetric(_:)), keyEquivalent: "")
             mi.target = self
             mi.representedObject = m.rawValue
-            mi.state = m == BarMetric.current ? .on : .off
+            mi.state = selected.contains(m) ? .on : .off
             mi.indentationLevel = 1
             menu.addItem(mi)
         }
@@ -118,7 +136,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func pickMetric(_ sender: NSMenuItem) {
-        UserDefaults.standard.set(sender.representedObject as? String, forKey: BarMetric.key)
+        if let raw = sender.representedObject as? String, let m = BarMetric(rawValue: raw) { BarMetric.toggle(m) }
+        refreshLabel()
+    }
+
+    @objc private func shieldOnly() {
+        BarMetric.save([])
         refreshLabel()
     }
 
@@ -141,23 +164,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         var parts: [String] = []
         if store.attentionCount > 0 { parts.append("\(store.attentionCount)") }
-        let metric = BarMetric.current
-        switch metric {
-        case .none: break
-        case .cpu: parts.append("\(Int((activity.totalShare * 100).rounded()))%")
-        case .memory:
-            if activity.memUsed > 0 {
-                parts.append(String(format: "%.0f/%.0f GB", Double(activity.memUsed) / 1_073_741_824,
-                                    Double(activity.memTotal) / 1_073_741_824))
-            }
-        case .storage:
-            if let free = activity.diskFree { parts.append(ActivityMonitor.gb(free)) }
+        let selected = BarMetric.selected
+        if selected.contains(.cpu) { parts.append("\(Int((activity.totalShare * 100).rounded()))%") }
+        if selected.contains(.memory), activity.memUsed > 0 {
+            parts.append(String(format: "%.0f/%.0f GB", Double(activity.memUsed) / 1_073_741_824,
+                                Double(activity.memTotal) / 1_073_741_824))
         }
-        // Warnings still show even when another metric is picked.
-        if activity.heat >= .hot && metric != .cpu { parts.append("🔥") }
-        if activity.diskLevel > 0 && metric != .storage, let free = activity.diskFree {
-            parts.append(ActivityMonitor.gb(free))
-        }
+        if selected.contains(.storage), let free = activity.diskFree { parts.append(ActivityMonitor.gb(free)) }
         let text = parts.isEmpty ? "" : " " + parts.joined(separator: " · ")
         button.font = NSFont.monospacedDigitSystemFont(ofSize: NSFont.menuBarFont(ofSize: 0).pointSize, weight: .regular)
         button.title = text
