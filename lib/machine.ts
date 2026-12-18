@@ -125,9 +125,9 @@ export function auditMachine(): Finding[] {
     const total = parseInt(m[1], 10), avail = parseInt(m[3], 10);
     if (total > 0 && !isNaN(avail)) {
       const gb = avail / 1024 / 1024;
-      if (gb < 5 || avail / total < 0.03) {
+      if (gb < 8) {
         out.push({
-          severity: gb < 2 ? "HIGH" : "MEDIUM", category: "MACHINE",
+          severity: gb < 3 ? "HIGH" : "MEDIUM", category: "MACHINE",
           message: `Disk almost full: ${gb.toFixed(1)} GB free`,
           fix: "Clear regenerable caches (uv cache clean, npm cache clean, cargo clean in old projects, old .dmg installers).",
         });

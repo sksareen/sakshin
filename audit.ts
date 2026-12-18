@@ -1116,7 +1116,7 @@ function auditAgentcraft() {
 function auditPorts() {
   let out: string;
   try {
-    out = execSync("lsof +c 0 -iTCP -sTCP:LISTEN -nP", { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"], timeout: 10_000 });
+    out = process.env.SHAKTI_PROBES ? readFileSync(join(process.env.SHAKTI_PROBES, "lsof.txt"), "utf-8") : execSync("lsof +c 0 -iTCP -sTCP:LISTEN -nP", { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"], timeout: 10_000 });
   } catch {
     report({ severity: "INFO", category: "PORTS", message: "Could not scan listening ports (lsof failed)" });
     return;

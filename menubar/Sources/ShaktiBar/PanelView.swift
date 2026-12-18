@@ -44,7 +44,7 @@ struct PanelView: View {
     /// never taller than the screen it opens on.
     private var maxScrollHeight: CGFloat {
         let screen = NSScreen.main?.visibleFrame.height ?? 800
-        return max(160, min(440, screen - 200))
+        return max(160, min(400, screen - 240))
     }
 
     @ViewBuilder private var content: some View {
@@ -440,13 +440,12 @@ struct SystemStatusRow: View {
                           value: min(stats.loadPerCore, 1),
                           text: String(format: "%.2f per core", stats.loadPerCore),
                           color: stats.loadPerCore > 0.8 ? Theme.color(.high) : Color.secondary)
-                    if let top = stats.topProcs.first {
+                    if let top = stats.topProcs.first, top.cpu >= 40 {
                         detailLine("Busiest: \(top.name) · \(Int(top.cpu))% CPU · \(Int(top.memMB)) MB")
                     }
                     if let ports {
-                        detailLine(ports)
+                        detailLine(shortPorts(ports))
                     }
-                    detailLine("Up \(stats.uptime)")
                 }
                 .padding(12)
                 .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.card))
@@ -467,6 +466,18 @@ struct SystemStatusRow: View {
     private var portCount: Int? {
         guard let ports, let first = ports.split(separator: " ").first else { return nil }
         return Int(first)
+    }
+
+    /// "10 listening: a(:1) b(:2) c(:3) ..." → "10 listening: a, b, c +7 more"
+    private func shortPorts(_ line: String) -> String {
+        guard let colon = line.firstIndex(of: ":") else { return line }
+        let head = String(line[..<colon])
+        let names = line[line.index(after: colon)...].split(separator: " ").map { tok -> String in
+            String(tok.split(separator: "(").first ?? tok)
+        }
+        let shown = names.prefix(4).joined(separator: ", ")
+        let extra = names.count > 4 ? " +\(names.count - 4) more" : ""
+        return "\(head): \(shown)\(extra)"
     }
 
     private var pressureColor: Color {
