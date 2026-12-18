@@ -58,15 +58,13 @@ struct PanelView: View {
             if let err = store.error {
                 ErrorBanner(message: err)
             }
-            if activityFirst { ActivityCard() }
+            if activityFirst { ThisMacSection(stats: store.report?.system, ports: store.report?.portsLine) }
             if let r = store.report {
                 let items = visible(r)
+                SectionLabel(title: "Security", icon: "checkmark.shield")
                 TriagedFindings(needsYou: items.filter { $0.needsYou },
                                 notes: items.filter { !$0.needsYou })
-                if !activityFirst { ActivityCard() }
-                if let sys = r.system {
-                    SystemStatusRow(stats: sys, ports: r.portsLine)
-                }
+                if !activityFirst { ThisMacSection(stats: r.system, ports: r.portsLine) }
             } else if store.error == nil {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)

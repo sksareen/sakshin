@@ -1,82 +1,114 @@
 import SwiftUI
 
-// ─── CPU / fan and disk card ────────────────────────────────────────────────
+// ─── This Mac: CPU, Memory, Storage, Network, each in its own block ────────
 
-/// "What's making the fan spin" at a glance: heat, the busiest apps with a
-/// Quit button each, and free disk space with a cleanup helper.
-struct ActivityCard: View {
-    @EnvironmentObject var activity: ActivityMonitor
-    @EnvironmentObject var store: ShaktiStore
+/// Small uppercase heading that separates the panel's sections.
+struct SectionLabel: View {
+    let title: String
+    let icon: String
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: icon).font(.system(size: 10, weight: .semibold))
+            Text(title.uppercased()).font(.system(size: 10, weight: .semibold)).tracking(0.6)
+        }
+        .foregroundStyle(.secondary)
+    }
+}
+
+struct ThisMacSection: View {
+    let stats: SystemStats?
+    let ports: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            header
-            if shown.isEmpty {
-                Text("Nothing busy right now.")
+            SectionLabel(title: "This Mac", icon: "desktopcomputer")
+            CPUBlock()
+            if let stats { MemoryBlock(stats: stats) }
+            StorageBlock()
+            if let ports { NetworkBlock(line: ports) }
+        }
+    }
+}
+
+/// One titled block: icon + title on the left, a headline figure on the right, content below.
+struct MacBlock<Content: View>: View {
+    let title: String
+    let icon: String
+    let iconColor: Color
+    let figure: String
+    let figureColor: Color
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: icon)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(iconColor)
+                    .frame(width: 16)
+                Text(title).font(.system(size: 12, weight: .semibold))
+                Spacer(minLength: 0)
+                Text(figure)
                     .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-            } else {
-                VStack(spacing: 2) {
-                    ForEach(shown) { app in
-                        AppLoadRow(app: app, cores: activity.cores)
-                    }
-                }
+                    .monospacedDigit()
+                    .foregroundStyle(figureColor)
             }
-            footer
+            content
         }
         .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.card))
     }
+}
 
-    /// Up to four apps; when calm, only ones doing real work.
+struct Meter: View {
+    let value: Double
+    let color: Color
+
+    var body: some View {
+        GeometryReader { g in
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.primary.opacity(0.08))
+                Capsule().fill(color.opacity(0.75))
+                    .frame(width: max(4, g.size.width * CGFloat(min(max(value, 0), 1))))
+            }
+        }
+        .frame(height: 4)
+    }
+}
+
+// CPU: what's busy, and whether that's why the fan is on.
+struct CPUBlock: View {
+    @EnvironmentObject var activity: ActivityMonitor
+
+    var body: some View {
+        MacBlock(title: "CPU", icon: heatIcon, iconColor: heatColor,
+                 figure: "\(activity.heat.label) · \(Int((activity.totalShare * 100).rounded()))% of \(activity.cores) cores",
+                 figureColor: activity.heat >= .hot ? heatColor : .secondary) {
+            Meter(value: activity.totalShare, color: activity.heat >= .hot ? heatColor : Theme.color(.low))
+            if shown.isEmpty {
+                Text("Nothing busy right now.").font(.system(size: 11)).foregroundStyle(.secondary)
+            } else {
+                VStack(spacing: 2) {
+                    ForEach(shown) { app in AppLoadRow(app: app, figure: "\(Int(app.cpu.rounded()))%", loud: app.cpu >= 100) }
+                }
+            }
+            if activity.heat == .throttled {
+                Text("macOS is slowing the CPU to cool down.").font(.system(size: 10)).foregroundStyle(.secondary)
+            }
+            HStack {
+                Text("100% = one core flat out").font(.system(size: 10)).foregroundStyle(.tertiary)
+                Spacer()
+                Button("Activity Monitor") { activity.openActivityMonitor() }
+                    .buttonStyle(.link).font(.system(size: 11))
+            }
+        }
+    }
+
     private var shown: [AppLoad] {
         let floor: Double = activity.heat == .calm ? 10 : 3
         return Array(activity.apps.filter { $0.cpu >= floor }.prefix(4))
-    }
-
-    private var header: some View {
-        HStack(spacing: 8) {
-            Image(systemName: heatIcon)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(heatColor)
-                .frame(width: 16)
-            Text("CPU \(activity.heat.label.lowercased())")
-                .font(.system(size: 12, weight: .semibold))
-            Text("\(Int((activity.totalShare * 100).rounded()))% of \(activity.cores) cores")
-                .font(.system(size: 11))
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
-            Spacer(minLength: 0)
-            if let free = activity.diskFree {
-                HStack(spacing: 4) {
-                    Image(systemName: "internaldrive")
-                        .font(.system(size: 10))
-                    Text("\(ActivityMonitor.gb(free)) free")
-                        .font(.system(size: 11))
-                        .monospacedDigit()
-                }
-                .foregroundStyle(diskColor)
-                .help(diskHelp)
-            }
-        }
-    }
-
-    private var footer: some View {
-        HStack(spacing: 12) {
-            if activity.heat == .throttled {
-                Text("macOS is slowing the CPU to cool down.")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 0)
-            if activity.diskLevel > 0, let free = activity.diskFree {
-                Button("Free up space…") { store.freeUpSpace(free: free) }
-                    .help("Opens Claude in Terminal to find what's big and safe to clear. It asks before deleting anything.")
-            }
-            Button("Activity Monitor") { activity.openActivityMonitor() }
-        }
-        .buttonStyle(.link)
-        .font(.system(size: 11))
     }
 
     private var heatIcon: String {
@@ -95,6 +127,77 @@ struct ActivityCard: View {
         case .throttled: return Theme.color(.critical)
         }
     }
+}
+
+// Memory: how full, how much pressure, and the biggest users.
+struct MemoryBlock: View {
+    @EnvironmentObject var activity: ActivityMonitor
+    let stats: SystemStats
+
+    var body: some View {
+        MacBlock(title: "Memory", icon: "memorychip", iconColor: pressureColor == .secondary ? .secondary : pressureColor,
+                 figure: String(format: "%.0f of %.0f GB used", stats.usedMemGB, stats.totalMemGB),
+                 figureColor: .secondary) {
+            Meter(value: stats.usedMemGB / max(stats.totalMemGB, 1),
+                  color: pressureColor == .secondary ? Theme.accent : pressureColor)
+            Text(pressureText).font(.system(size: 10)).foregroundStyle(.secondary)
+            if !activity.memApps.isEmpty {
+                VStack(spacing: 2) {
+                    ForEach(activity.memApps) { app in AppLoadRow(app: app, figure: mb(app.memMB), loud: false) }
+                }
+            }
+        }
+    }
+
+    private func mb(_ v: Double) -> String { v >= 1024 ? String(format: "%.1f GB", v / 1024) : "\(Int(v)) MB" }
+
+    private var pressureText: String {
+        switch stats.memPressure {
+        case "critical": return "Memory pressure is critical; apps will slow down."
+        case "warn": return "Memory is tight; closing a big app will help."
+        default: return "Pressure normal. Full is fine on a Mac while pressure stays normal."
+        }
+    }
+
+    private var pressureColor: Color {
+        switch stats.memPressure {
+        case "critical": return Theme.color(.critical)
+        case "warn": return Theme.color(.high)
+        default: return .secondary
+        }
+    }
+}
+
+// Storage: free space, with a helper when it runs low.
+struct StorageBlock: View {
+    @EnvironmentObject var activity: ActivityMonitor
+    @EnvironmentObject var store: ShaktiStore
+
+    var body: some View {
+        MacBlock(title: "Storage", icon: "internaldrive", iconColor: diskColor == .secondary ? .secondary : diskColor,
+                 figure: figure, figureColor: diskColor) {
+            if let free = activity.diskFree, let total = activity.diskTotal, total > 0 {
+                Meter(value: 1 - Double(free) / Double(total),
+                      color: diskColor == .secondary ? Theme.accent : diskColor)
+            }
+            HStack {
+                Text(activity.diskLevel > 0 ? "Running low. Under 5 GB, macOS and builds start failing." : "Plenty of room.")
+                    .font(.system(size: 10)).foregroundStyle(.secondary)
+                Spacer()
+                if let free = activity.diskFree {
+                    Button("Free up space…") { store.freeUpSpace(free: free) }
+                        .buttonStyle(.link).font(.system(size: 11))
+                        .help("Opens Claude in Terminal to find what's big and safe to clear. It asks before deleting anything.")
+                }
+            }
+        }
+    }
+
+    private var figure: String {
+        guard let free = activity.diskFree else { return "…" }
+        if let total = activity.diskTotal { return "\(ActivityMonitor.gb(free)) free of \(ActivityMonitor.gb(total))" }
+        return "\(ActivityMonitor.gb(free)) free"
+    }
 
     private var diskColor: Color {
         switch activity.diskLevel {
@@ -103,20 +206,41 @@ struct ActivityCard: View {
         default: return .secondary
         }
     }
+}
 
-    private var diskHelp: String {
-        guard let free = activity.diskFree else { return "" }
-        if let total = activity.diskTotal {
-            return "\(ActivityMonitor.gb(free)) free of \(ActivityMonitor.gb(total))"
+// Network: what's listening for connections.
+struct NetworkBlock: View {
+    let line: String
+
+    var body: some View {
+        MacBlock(title: "Network", icon: "network", iconColor: .secondary,
+                 figure: count.map { "\($0) listening" } ?? "", figureColor: .secondary) {
+            Text(names)
+                .font(.system(size: 11)).foregroundStyle(.secondary)
+                .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
         }
-        return "\(ActivityMonitor.gb(free)) free"
+    }
+
+    /// "10 listening: a(:1) b(:2) ..." → 10
+    private var count: Int? { line.split(separator: " ").first.flatMap { Int($0) } }
+
+    /// → "a :1, b :2, c :3 +7 more"
+    private var names: String {
+        guard let colon = line.firstIndex(of: ":") else { return line }
+        let toks = line[line.index(after: colon)...].split(separator: " ").map { tok -> String in
+            tok.replacingOccurrences(of: "(", with: " ").replacingOccurrences(of: ")", with: "")
+        }
+        let extra = toks.count > 5 ? " +\(toks.count - 5) more" : ""
+        return toks.prefix(5).joined(separator: ", ") + extra
     }
 }
 
 struct AppLoadRow: View {
     @EnvironmentObject var activity: ActivityMonitor
     let app: AppLoad
-    let cores: Int
+    let figure: String
+    let loud: Bool
     @State private var hovering = false
 
     var body: some View {
@@ -141,10 +265,10 @@ struct AppLoadRow: View {
                     .controlSize(.small)
                     .help(app.bundlePath != nil ? "Asks \(app.name) to quit, like ⌘Q." : "Sends a polite stop signal (SIGTERM).")
             }
-            Text(cpuText)
+            Text(figure)
                 .font(.system(size: 11, weight: .medium))
                 .monospacedDigit()
-                .foregroundStyle(app.cpu >= 100 ? Theme.color(.high) : .secondary)
+                .foregroundStyle(loud ? Theme.color(.high) : .secondary)
                 .frame(minWidth: 40, alignment: .trailing)
         }
         .padding(.vertical, 3)
@@ -152,14 +276,12 @@ struct AppLoadRow: View {
         .background(RoundedRectangle(cornerRadius: 5).fill(hovering ? Color.primary.opacity(0.05) : .clear))
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
-        .help("\(app.pids.count) process\(app.pids.count == 1 ? "" : "es") · \(Int(app.memMB)) MB")
+        .help("\(app.pids.count) process\(app.pids.count == 1 ? "" : "es") · \(Int(app.cpu.rounded()))% CPU · \(Int(app.memMB)) MB")
     }
 
     /// Never offer to stop system processes.
     private var canQuit: Bool { app.mine && app.name != "kernel_task" && app.name != "WindowServer" }
 
-    /// %CPU is per core; 250% means two and a half cores flat out.
-    private var cpuText: String { "\(Int(app.cpu.rounded()))%" }
 
     @ViewBuilder private var icon: some View {
         if let path = app.bundlePath {

@@ -68,6 +68,8 @@ enum Heat: Int, Comparable {
 @MainActor
 final class ActivityMonitor: ObservableObject {
     @Published var apps: [AppLoad] = []
+    /// Biggest memory users, same grouping.
+    @Published var memApps: [AppLoad] = []
     /// All processes, as a share of every core (0...1).
     @Published var totalShare: Double = 0
     @Published var thermal: ProcessInfo.ThermalState = ProcessInfo.processInfo.thermalState
@@ -125,11 +127,12 @@ final class ActivityMonitor: ObservableObject {
         sampling = true
         defer { sampling = false }
         let uid = self.uid
-        let result = await Task.detached(priority: .utility) { () -> ([AppLoad], Double) in
+        let result = await Task.detached(priority: .utility) { () -> ([AppLoad], [AppLoad], Double) in
             ActivityMonitor.readProcesses(myUID: uid)
         }.value
         apps = result.0
-        totalShare = min(result.1 / Double(cores * 100), 1)
+        memApps = result.1
+        totalShare = min(result.2 / Double(cores * 100), 1)
         thermal = ProcessInfo.processInfo.thermalState
         let url = URL(fileURLWithPath: NSHomeDirectory())
         if let v = try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeTotalCapacityKey]) {
@@ -141,9 +144,9 @@ final class ActivityMonitor: ObservableObject {
 
     /// `ps` with full executable paths, grouped by owning app. Returns the top
     /// groups and the summed %CPU of everything.
-    nonisolated static func readProcesses(myUID: uid_t) -> ([AppLoad], Double) {
+    nonisolated static func readProcesses(myUID: uid_t) -> ([AppLoad], [AppLoad], Double) {
         guard let r = try? ShaktiRunner.run("/bin/ps", ["-Ao", "pid=,uid=,pcpu=,rss=,comm="], env: nil, cwd: nil),
-              let text = String(data: r.out, encoding: .utf8) else { return ([], 0) }
+              let text = String(data: r.out, encoding: .utf8) else { return ([], [], 0) }
         var groups: [String: AppLoad] = [:]
         var total = 0.0
         let me = getpid()
@@ -166,7 +169,8 @@ final class ActivityMonitor: ObservableObject {
         let top = groups.values
             .filter { $0.cpu >= 1 }
             .sorted { $0.cpu > $1.cpu }
-        return (Array(top.prefix(6)), total)
+        let mem = groups.values.sorted { $0.memMB > $1.memMB }
+        return (Array(top.prefix(6)), Array(mem.prefix(3)), total)
     }
 
     /// "/Applications/Google Chrome.app/Contents/Frameworks/.../Google Chrome Helper (Renderer)"
