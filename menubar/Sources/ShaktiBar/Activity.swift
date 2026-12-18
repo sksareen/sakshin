@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import Foundation
 
 // ─── Live activity: what's using the CPU (and spinning the fan), and disk ──
@@ -73,6 +74,8 @@ final class ActivityMonitor: ObservableObject {
     /// All processes, as a share of every core (0...1).
     @Published var totalShare: Double = 0
     @Published var thermal: ProcessInfo.ThermalState = ProcessInfo.processInfo.thermalState
+    @Published var memUsed: UInt64 = 0
+    let memTotal: UInt64 = ProcessInfo.processInfo.physicalMemory
     @Published var diskFree: Int64?
     @Published var diskTotal: Int64?
     @Published var sampledAt: Date?
@@ -139,7 +142,23 @@ final class ActivityMonitor: ObservableObject {
             diskFree = v.volumeAvailableCapacityForImportantUsage
             diskTotal = v.volumeTotalCapacity.map { Int64($0) }
         }
+        if let used = Self.memoryUsed() { memUsed = used }
         sampledAt = Date()
+    }
+
+    /// Same figure as Activity Monitor's "Memory Used": app + wired + compressed.
+    nonisolated static func memoryUsed() -> UInt64? {
+        var stats = vm_statistics64()
+        var count = mach_msg_type_number_t(MemoryLayout<vm_statistics64_data_t>.stride / MemoryLayout<integer_t>.stride)
+        let kr = withUnsafeMutablePointer(to: &stats) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                host_statistics64(mach_host_self(), HOST_VM_INFO64, $0, &count)
+            }
+        }
+        guard kr == KERN_SUCCESS else { return nil }
+        let page = UInt64(vm_kernel_page_size)
+        let app = UInt64(stats.internal_page_count) - UInt64(stats.purgeable_count)
+        return (app + UInt64(stats.wire_count) + UInt64(stats.compressor_page_count)) * page
     }
 
     /// `ps` with full executable paths, grouped by owning app. Returns the top
