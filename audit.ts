@@ -270,9 +270,8 @@ function auditSettings() {
 
     if (s.skipDangerousModePermissionPrompt) {
       report({
-        severity: "HIGH", category: "PERMISSIONS", file,
-        message: `skipDangerousModePermissionPrompt is TRUE in ${layer.label} — destructive operations won't prompt`,
-        fix: "Remove skipDangerousModePermissionPrompt from this file.",
+        severity: "INFO", category: "PERMISSIONS", file,
+        message: `skipDangerousModePermissionPrompt is on in ${layer.label} (only skips the one-time bypass-mode warning)`,
       });
     }
     const perms = s.permissions && typeof s.permissions === "object" ? s.permissions : {};

@@ -159,7 +159,7 @@ describe("dirty profile", () => {
     ["CONFIG", "INFO", /hidden by ignore rules/],
     ["INTEGRITY", "HIGH", /No integrity baseline/],
     // Settings layers
-    ["PERMISSIONS", "HIGH", /skipDangerousModePermissionPrompt is TRUE in settings\.json/],
+    ["PERMISSIONS", "INFO", /skipDangerousModePermissionPrompt is on in settings\.json/],
     ["PERMISSIONS", "HIGH", /bypassPermissions in settings\.local\.json/],
     ["PERMISSIONS", "MEDIUM", /enableAllProjectMcpServers/],
     ["PERMISSIONS", "MEDIUM", /Broad auto-allow in settings\.json: mcp__\*/],
