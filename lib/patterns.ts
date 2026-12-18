@@ -603,7 +603,9 @@ const DESTRUCTIVE: { label: string; re: RegExp }[] = [
 
 export function analyzeBash(raw: string): BashAnalysis {
   const scripts: { tool: string; body: string }[] = [];
-  const cmd = stripHeredocs(raw.length > 20_000 ? raw.slice(0, 20_000) : raw, scripts);
+  // Running Shakti itself (SHAKTI_TOKEN=$(cat ~/.shakti_token) … audit.ts) is not a credential grab.
+  const own = raw.replace(/SHAKTI_TOKEN=["']?\$\(\s*cat\s+[^)]*\.shakti_token\s*\)["']?/g, "SHAKTI_TOKEN=");
+  const cmd = stripHeredocs(own.length > 20_000 ? own.slice(0, 20_000) : own, scripts);
   const secrets = new Map<string, SecretRef>();
   const net: NetUse[] = [];
   for (const sc of scripts) {

@@ -27,6 +27,8 @@ export interface Finding {
   evidence?: string;
   /** Short "what to do about it" hint. Optional; older consumers ignore it. */
   fix?: string;
+  /** Stable key for "Looks fine" (goes into ~/.shakti.json ignore). Set at output. */
+  id?: string;
 }
 
 // ─── Files ───────────────────────────────────────────────────────────────────
@@ -138,7 +140,8 @@ export const DEFAULT_CONFIG: ShaktiConfig = {
   trustedMcpServers: ["sauron", "point", "coop"],
   trustedPlugins: [],
   trustedMarketplaces: ["claude-plugins-official"],
-  trustedHosts: ["api.github.com"],
+  // Fonts/CDNs and your own tailnet are not exfil destinations.
+  trustedHosts: ["api.github.com", "github.com", "fonts.googleapis.com", "fonts.gstatic.com", "ts.net"],
   ignorePorts: [],
   ignoreProcesses: ["ControlCenter", "rapportd", "Spotify", "Raycast", "sharingd", "AirPlayMDNSResponder"],
   watchPaths: [],

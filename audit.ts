@@ -818,7 +818,8 @@ function auditSessionLogs() {
         const high = secretsSeen.filter((s) => s.ref.high);
         const first = high[0] ?? secretsSeen[0];
         const classes = [...new Set((high.length ? high : secretsSeen).map((s) => s.ref.cls))].join(", ");
-        const severity: Finding["severity"] = high.length ? (n.dropHost || n.raw ? "CRITICAL" : "HIGH") : n.dropHost || n.raw ? "HIGH" : "MEDIUM";
+        // Only a .env read earlier in the session is a weak signal: app work does that constantly.
+        const severity: Finding["severity"] = high.length ? (n.dropHost || n.raw ? "CRITICAL" : "HIGH") : n.dropHost || n.raw ? "HIGH" : "LOW";
         report({
           severity, category: "EXFIL", file: sessionFile, line,
           message: `Credential access (${classes}) then outbound data to ${hostList} in the same session`,
@@ -1397,6 +1398,8 @@ function bar(ratio: number, width: number, color: string): string {
 // ─── Output ─────────────────────────────────────────────────────────────────
 
 if (FLAG_JSON) {
+  // The menu bar app writes `id` into ~/.shakti.json "ignore" for "Looks fine".
+  for (const f of findings) f.id = `${f.category}: ${f.message}`;
   const stats = getSystemStats();
   console.log(JSON.stringify({ findings, system: stats, elapsed_ms: elapsed }, null, 2));
   process.exit(findings.some((f) => f.severity === "CRITICAL") ? 2 : 0);

@@ -94,6 +94,8 @@ export function collectItems(config: ShaktiConfig, inv: Inventory = collectInven
   // Scripts sitting in ~/.claude/hooks even if no hook points at them yet.
   for (const f of walk(`${CLAUDE_DIR}/hooks`, { depth: 2, max: 200 })) {
     if (covered.has(f)) continue;
+    // session-summary.js rewrites its state file on every run; it is data, not code.
+    if (f.endsWith("/.session-summary-state.json")) continue;
     const hash = fileHash(f);
     if (hash !== null) add({ kind: "hook-script", group: "hook scripts", name: tilde(f), hash });
   }
@@ -114,7 +116,15 @@ export function collectItems(config: ShaktiConfig, inv: Inventory = collectInven
     add({ kind: f.kind, group: f.group, name: relIn(base, f.path), hash, project: projectOf(f.group) });
   }
 
-  if (isFile(CONFIG_PATH)) add({ kind: "config", group: "~/.shakti.json", name: "(content)", hash: fileHash(CONFIG_PATH) ?? "?" });
+  if (isFile(CONFIG_PATH)) {
+    // "ignore" is the menu bar app's "Looks fine" list; it changes often and only hides
+    // findings (the audit reports how many it hid). Trust lists stay integrity-checked.
+    const cfg = readJson(CONFIG_PATH)?.json;
+    const hash = cfg && typeof cfg === "object" && !Array.isArray(cfg)
+      ? sha(stableStringify({ ...cfg, ignore: undefined }))
+      : fileHash(CONFIG_PATH) ?? "?";
+    add({ kind: "config", group: "~/.shakti.json", name: "(content)", hash });
+  }
 
   for (const w of config.watchPaths) {
     const files = isDir(w) ? walk(w, { depth: 3, max: 500 }) : isFile(w) ? [w] : [];

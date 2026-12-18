@@ -29,8 +29,19 @@ struct Finding: Decodable, Hashable, Identifiable {
     var evidence: String?
     /// What to do about it. Optional: older audit versions don't send it.
     var fix: String?
+    /// The audit's stable key for this finding ("CATEGORY: message").
+    var key: String?
+
+    enum CodingKeys: String, CodingKey {
+        case severity, category, message, file, line, evidence, fix
+        case key = "id"
+    }
 
     var id: String { "\(severity.rawValue)|\(category)|\(message)|\(file ?? "")|\(line ?? 0)" }
+    var ignoreKey: String { key ?? "\(category): \(message)" }
+    /// Critical and high need a person; everything else is a note.
+    var needsYou: Bool { severity == .critical || severity == .high }
+    var isConfigChange: Bool { category == "INTEGRITY" && message.contains("changed since baseline") }
 }
 
 struct TopProc: Decodable, Hashable {
@@ -153,6 +164,25 @@ enum ShaktiRunner {
     }
 
     private static func auditSync(since: String) throws -> AuditReport {
+        let r = try runTsx(["--json", "--since=\(since)"])
+        do {
+            return try JSONDecoder().decode(AuditReport.self, from: r.out)
+        } catch {
+            throw Failure.badOutput(String(r.errText.prefix(160)))
+        }
+    }
+
+    /// Re-baseline: tells Shakti the current config is yours.
+    static func accept() async throws {
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+            DispatchQueue.global(qos: .userInitiated).async {
+                do { _ = try runTsx(["--accept"]); cont.resume() }
+                catch { cont.resume(throwing: error) }
+            }
+        }
+    }
+
+    private static func runTsx(_ extra: [String]) throws -> (out: Data, errText: String) {
         guard let node = nodePath else { throw Failure.noNode }
         let dir = shaktiDir
         let tsx = "\(dir)/node_modules/tsx/dist/cli.mjs"
@@ -167,14 +197,32 @@ enum ShaktiRunner {
         let nodeDir = (node as NSString).deletingLastPathComponent
         env["PATH"] = "\(nodeDir):/usr/bin:/bin:/usr/sbin:/sbin:" + (env["PATH"] ?? "")
 
-        let r = try run(node, [tsx, "audit.ts", "--json", "--since=\(since)"], env: env, cwd: dir)
+        let r = try run(node, [tsx, "audit.ts"] + extra, env: env, cwd: dir)
         let errText = String(data: r.err, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if errText.hasPrefix("DENIED") { throw Failure.denied(errText) }
-        do {
-            return try JSONDecoder().decode(AuditReport.self, from: r.out)
-        } catch {
-            throw Failure.badOutput(String(errText.prefix(160)))
+        return (r.out, errText)
+    }
+}
+
+// ─── "Looks fine" list (~/.shakti.json → ignore) ───────────────────────────
+
+enum ShaktiConfigFile {
+    static var path: String { "\(ShaktiRunner.home)/.shakti.json" }
+
+    static func addIgnore(_ key: String) throws {
+        var obj: [String: Any] = [:]
+        if let data = FileManager.default.contents(atPath: path), !data.isEmpty {
+            guard let parsed = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                throw NSError(domain: "Shakti", code: 1,
+                              userInfo: [NSLocalizedDescriptionKey: "~/.shakti.json isn't a JSON object; fix it first."])
+            }
+            obj = parsed
         }
+        var list = obj["ignore"] as? [String] ?? []
+        if !list.contains(key) { list.append(key) }
+        obj["ignore"] = list
+        let out = try JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys])
+        try out.write(to: URL(fileURLWithPath: path), options: .atomic)
     }
 }
 
@@ -201,7 +249,6 @@ final class ShaktiStore: ObservableObject {
         guard let r = report else { return nil }
         if r.count(.critical) > 0 { return .critical }
         if r.count(.high) > 0 { return .high }
-        if r.count(.medium) > 0 { return .medium }
         return nil
     }
 
@@ -259,6 +306,63 @@ final class ShaktiStore: ObservableObject {
             UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
         fresh.forEach { seen.insert($0.id) }
         UserDefaults.standard.set(Array(seen.suffix(500)), forKey: notifiedKey)
+    }
+
+    // ── Per-finding actions ──
+
+    /// "Looks fine": never show this finding again (stored in ~/.shakti.json).
+    func looksFine(_ f: Finding) {
+        do {
+            try ShaktiConfigFile.addIgnore(f.ignoreKey)
+            report?.findings.removeAll { $0.ignoreKey == f.ignoreKey }
+        } catch {
+            self.error = "Couldn't save: \(error.localizedDescription)"
+        }
+    }
+
+    /// "Accept change": the config change is yours; make it the new normal.
+    func acceptChanges() async {
+        scanning = true
+        do {
+            try await ShaktiRunner.accept()
+            scanning = false
+            await scan()
+        } catch {
+            scanning = false
+            self.error = error.localizedDescription
+        }
+    }
+
+    /// "Fix with Claude": opens Claude Code in Terminal with the finding, asking it to
+    /// explain, propose the smallest fix and wait for an OK before changing anything.
+    func fixWithClaude(_ f: Finding) {
+        var brief = """
+        My local security auditor Shakti flagged this in my Claude Code setup. In 2-3 sentences, tell me \
+        whether it's a real risk or noise. Then propose the smallest fix and wait for my OK before changing anything. \
+        If it's noise, say so and stop.
+
+        [\(f.severity.rawValue)] \(f.category): \(f.message)
+        """
+        if let file = f.file { brief += "\nFile: \(file)" + (f.line.map { ":\($0)" } ?? "") }
+        if let ev = f.evidence { brief += "\nEvidence: \(ev)" }
+        if let fix = f.fix { brief += "\nShakti's suggestion: \(fix)" }
+        let script = """
+        #!/bin/zsh -l
+        cd ~
+        claude \(shellQuote(brief))
+        """
+        openCommandFile(script, name: "shakti-fix.command")
+    }
+
+    private func openCommandFile(_ script: String, name: String) {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+        do {
+            try script.write(to: url, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
+            NSWorkspace.shared.open(url)
+        } catch {
+            self.error = "Couldn't open Terminal: \(error.localizedDescription)"
+        }
     }
 
     /// Opens the full colour TUI report in Terminal.

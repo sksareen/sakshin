@@ -12,8 +12,8 @@ struct PanelView: View {
                 ErrorCard(message: err)
             }
             if let r = store.report {
-                SeverityStrip(report: r)
-                FindingsList(findings: visible(r))
+                TriagedFindings(needsYou: visible(r).filter(\.needsYou),
+                                notes: visible(r).filter { !$0.needsYou })
                 if let sys = r.system {
                     MachineCard(stats: sys, ports: r.portsLine)
                 }
@@ -88,12 +88,9 @@ struct HeaderView: View {
 
     private var headline: String {
         guard let r = store.report else { return "Shakti" }
-        let crit = r.count(.critical), high = r.count(.high), med = r.count(.medium)
+        let crit = r.count(.critical), high = r.count(.high)
         if crit > 0 { return crit == 1 ? "1 critical issue" : "\(crit) critical issues" }
-        if high + med > 0 {
-            let n = high + med
-            return n == 1 ? "1 thing to look at" : "\(n) things to look at"
-        }
+        if high > 0 { return high == 1 ? "1 thing needs you" : "\(high) things need you" }
         return "All clear"
     }
 
@@ -130,8 +127,43 @@ struct SeverityStrip: View {
 
 // ─── Findings ───────────────────────────────────────────────────────────────
 
+/// "Needs you" up top, everything lower-risk folded away under "Probably fine".
+struct TriagedFindings: View {
+    let needsYou: [Finding]
+    let notes: [Finding]
+    @State private var showNotes = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if !needsYou.isEmpty || notes.isEmpty {
+                FindingsList(findings: needsYou, expanded: true)
+            }
+            if !notes.isEmpty {
+                Button {
+                    withAnimation(.easeOut(duration: 0.15)) { showNotes.toggle() }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 9, weight: .bold))
+                            .rotationEffect(.degrees(showNotes ? 90 : 0))
+                        Text("Probably fine")
+                            .font(.system(size: 12, weight: .semibold))
+                        Text("\(notes.count) lower-risk notes")
+                            .font(.system(size: 11)).foregroundStyle(.secondary)
+                        Spacer()
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                if showNotes { FindingsList(findings: notes) }
+            }
+        }
+    }
+}
+
 struct FindingsList: View {
     let findings: [Finding]
+    var expanded = false
     @EnvironmentObject var store: ShaktiStore
 
     var body: some View {
@@ -155,14 +187,15 @@ struct FindingsList: View {
 extension FindingsList {
     private var rows: some View {
         VStack(alignment: .leading, spacing: 4) {
-            ForEach(findings) { FindingRow(finding: $0) }
+            ForEach(findings) { FindingRow(finding: $0, open: expanded) }
         }
     }
 }
 
 struct FindingRow: View {
     let finding: Finding
-    @State private var open = false
+    @EnvironmentObject var store: ShaktiStore
+    @State var open = false
     @State private var hover = false
 
     var body: some View {
@@ -196,9 +229,7 @@ struct FindingRow: View {
         .onTapGesture { withAnimation(.easeOut(duration: 0.15)) { open.toggle() } }
     }
 
-    private var hasDetail: Bool {
-        finding.file != nil || finding.evidence != nil || finding.fix != nil || finding.message.count > 90
-    }
+    private var hasDetail: Bool { true }  // every row has actions
 
     @ViewBuilder private var detail: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -238,13 +269,45 @@ struct FindingRow: View {
                     pb.clearContents()
                     pb.setString(copyText, forType: .string)
                 } label: {
-                    Label("Copy", systemImage: "doc.on.doc")
+                    Image(systemName: "doc.on.doc")
                 }
+                .help("Copy")
             }
             .buttonStyle(.borderless)
             .font(.system(size: 11))
+            actions
         }
         .padding(.leading, 15)
+    }
+
+    /// Resolve it right here: fix it, accept it, or mark it fine.
+    private var actions: some View {
+        HStack(spacing: 8) {
+            if finding.isConfigChange {
+                Button {
+                    Task { await store.acceptChanges() }
+                } label: {
+                    Label("Accept change", systemImage: "checkmark.circle")
+                }
+                .help("This change was yours. Make it the new normal.")
+            } else {
+                Button {
+                    store.fixWithClaude(finding)
+                } label: {
+                    Label("Fix with Claude", systemImage: "wand.and.stars")
+                }
+                .help("Opens Claude Code with this finding. It explains, proposes a fix and waits for your OK.")
+            }
+            Button {
+                withAnimation { store.looksFine(finding) }
+            } label: {
+                Label("Looks fine", systemImage: "hand.thumbsup")
+            }
+            .help("Hide this finding from now on.")
+            Spacer(minLength: 0)
+        }
+        .buttonStyle(ActionButtonStyle())
+        .padding(.top, 2)
     }
 
     private var copyText: String {
@@ -400,5 +463,15 @@ struct FooterView: View {
         .onChange(of: since) { _ in Task { await store.scan() } }
         .onChange(of: interval) { _ in store.reschedule() }
         .onChange(of: atLogin) { LoginItem.set($0) }
+    }
+}
+
+struct ActionButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 11, weight: .medium))
+            .padding(.horizontal, 9).padding(.vertical, 4)
+            .background(Capsule().fill(Theme.accent.opacity(configuration.isPressed ? 0.25 : 0.12)))
+            .foregroundStyle(Theme.accent)
     }
 }

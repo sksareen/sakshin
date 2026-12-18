@@ -47,7 +47,7 @@ describe("--json output", () => {
     assert.equal(typeof r.json.elapsed_ms, "number");
     assert.ok(r.json.system === null || typeof r.json.system === "object");
     assert.ok(r.findings.length > 20);
-    const allowed = new Set(["severity", "category", "message", "file", "line", "evidence", "fix"]);
+    const allowed = new Set(["severity", "category", "message", "file", "line", "evidence", "fix", "id"]);
     for (const f of r.findings) {
       assert.ok(SEVERITIES.includes(f.severity), f.severity);
       assert.equal(typeof f.category, "string");
