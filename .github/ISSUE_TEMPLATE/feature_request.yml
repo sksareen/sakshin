@@ -1,0 +1,16 @@
+name: New check or feature
+description: Something Sakshin should watch for.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: risk
+    attributes:
+      label: What should it catch?
+      description: The risk, and an example of what it looks like on disk or in a session log.
+    validations:
+      required: true
+  - type: textarea
+    id: noise
+    attributes:
+      label: How do we keep it quiet?
+      description: When would this fire on normal use, and how could it tell the difference?

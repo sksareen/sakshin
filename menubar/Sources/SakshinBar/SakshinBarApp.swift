@@ -118,6 +118,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             mi.indentationLevel = 1
             menu.addItem(mi)
         }
+        let white = NSMenuItem(title: "Always white", action: #selector(toggleWhite), keyEquivalent: "")
+        white.target = self
+        white.state = Self.alwaysWhite ? .on : .off
+        white.indentationLevel = 1
+        white.toolTip = "Draw the shield and numbers in white even when macOS picks dark for a light menu bar"
+        menu.addItem(white)
         menu.addItem(.separator())
         let scan = NSMenuItem(title: store.scanning ? "Scanning…" : "Scan now", action: #selector(scanNow), keyEquivalent: "")
         scan.target = self
@@ -140,6 +146,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refreshLabel()
     }
 
+    /// White label regardless of what macOS picks for the menu bar (off: follow the menu bar).
+    static var alwaysWhite: Bool { UserDefaults.standard.bool(forKey: "barAlwaysWhite") }
+
+    @objc private func toggleWhite() {
+        UserDefaults.standard.set(!Self.alwaysWhite, forKey: "barAlwaysWhite")
+        refreshLabel()
+    }
+
     @objc private func shieldOnly() {
         BarMetric.save([])
         refreshLabel()
@@ -147,6 +161,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func scanNow() { Task { await store.scan() } }
     @objc private func openAM() { activity.openActivityMonitor() }
+
+    /// The shield plus the label as one image. With no color it is a template
+    /// image that macOS tints for the menu bar; with a color it is drawn as is.
+    private static func barImage(symbol: String, text: String, color: NSColor?) -> NSImage? {
+        let font = NSFont.monospacedDigitSystemFont(ofSize: NSFont.menuBarFont(ofSize: 0).pointSize, weight: .regular)
+        let config = NSImage.SymbolConfiguration(pointSize: font.pointSize, weight: .regular)
+        let ink = color ?? .black
+        guard let icon = NSImage(systemSymbolName: symbol, accessibilityDescription: "Sakshin")?
+            .withSymbolConfiguration(config.applying(.init(paletteColors: [ink]))) else { return nil }
+        let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: ink]
+        let label = NSAttributedString(string: text, attributes: attrs)
+        let textSize = text.isEmpty ? .zero : label.size()
+        let height = max(icon.size.height, ceil(textSize.height))
+        let size = NSSize(width: ceil(icon.size.width + textSize.width), height: height)
+        let image = NSImage(size: size, flipped: false) { _ in
+            icon.draw(in: NSRect(x: 0, y: (height - icon.size.height) / 2,
+                                 width: icon.size.width, height: icon.size.height))
+            if !text.isEmpty {
+                label.draw(at: NSPoint(x: icon.size.width, y: (height - textSize.height) / 2))
+            }
+            return true
+        }
+        image.isTemplate = color == nil
+        image.accessibilityDescription = "Sakshin" + text
+        return image
+    }
 
     private func refreshLabel() {
         guard let button = item?.button else { return }
@@ -158,10 +198,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else {
             symbol = "checkmark.shield"
         }
-        let img = NSImage(systemSymbolName: symbol, accessibilityDescription: "Sakshin")
-        img?.isTemplate = true
-        button.image = img
-
         var parts: [String] = []
         if store.attentionCount > 0 { parts.append("\(store.attentionCount)") }
         let selected = BarMetric.selected
@@ -172,9 +208,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         if selected.contains(.storage), let free = activity.diskFree { parts.append(ActivityMonitor.gb(free)) }
         let text = parts.isEmpty ? "" : " " + parts.joined(separator: " · ")
-        button.font = NSFont.monospacedDigitSystemFont(ofSize: NSFont.menuBarFont(ofSize: 0).pointSize, weight: .regular)
-        button.title = text
-        button.contentTintColor = store.worst == .critical ? .systemRed : activity.diskLevel == 2 ? .systemOrange : nil
+        // By default the shield and text are one template image that macOS tints
+        // for the menu bar (dark on a light bar). "Always white" draws them white.
+        let alert: NSColor? = store.worst == .critical ? .systemRed : activity.diskLevel == 2 ? .systemOrange : nil
+        if Self.alwaysWhite {
+            button.image = Self.barImage(symbol: symbol, text: text, color: alert ?? .white)
+            button.contentTintColor = nil
+        } else {
+            button.image = Self.barImage(symbol: symbol, text: text, color: nil)
+            button.contentTintColor = alert
+        }
+        button.title = ""
+        button.setAccessibilityLabel("Sakshin" + text)
         button.toolTip = "Sakshin · left-click for the panel, right-click for options"
     }
 }
