@@ -148,6 +148,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func scanNow() { Task { await store.scan() } }
     @objc private func openAM() { activity.openActivityMonitor() }
 
+    /// The shield plus the label as one template image.
+    private static func barImage(symbol: String, text: String) -> NSImage? {
+        let font = NSFont.monospacedDigitSystemFont(ofSize: NSFont.menuBarFont(ofSize: 0).pointSize, weight: .regular)
+        let config = NSImage.SymbolConfiguration(pointSize: font.pointSize, weight: .regular)
+        guard let icon = NSImage(systemSymbolName: symbol, accessibilityDescription: "Sakshin")?
+            .withSymbolConfiguration(config) else { return nil }
+        let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.black]
+        let label = NSAttributedString(string: text, attributes: attrs)
+        let textSize = text.isEmpty ? .zero : label.size()
+        let height = max(icon.size.height, ceil(textSize.height))
+        let size = NSSize(width: ceil(icon.size.width + textSize.width), height: height)
+        let image = NSImage(size: size, flipped: false) { _ in
+            icon.draw(in: NSRect(x: 0, y: (height - icon.size.height) / 2,
+                                 width: icon.size.width, height: icon.size.height))
+            if !text.isEmpty {
+                label.draw(at: NSPoint(x: icon.size.width, y: (height - textSize.height) / 2))
+            }
+            return true
+        }
+        image.isTemplate = true
+        image.accessibilityDescription = "Sakshin" + text
+        return image
+    }
+
     private func refreshLabel() {
         guard let button = item?.button else { return }
         let symbol: String
@@ -158,10 +182,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else {
             symbol = "checkmark.shield"
         }
-        let img = NSImage(systemSymbolName: symbol, accessibilityDescription: "Sakshin")
-        img?.isTemplate = true
-        button.image = img
-
         var parts: [String] = []
         if store.attentionCount > 0 { parts.append("\(store.attentionCount)") }
         let selected = BarMetric.selected
@@ -172,8 +192,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         if selected.contains(.storage), let free = activity.diskFree { parts.append(ActivityMonitor.gb(free)) }
         let text = parts.isEmpty ? "" : " " + parts.joined(separator: " · ")
-        button.font = NSFont.monospacedDigitSystemFont(ofSize: NSFont.menuBarFont(ofSize: 0).pointSize, weight: .regular)
-        button.title = text
+        // Symbol and text go into one template image, so macOS tints both for the
+        // menu bar (white on a dark bar, black on a light one). A plain button
+        // title can come out black on a dark menu bar.
+        button.image = Self.barImage(symbol: symbol, text: text)
+        button.title = ""
+        button.setAccessibilityLabel("Sakshin" + text)
         button.contentTintColor = store.worst == .critical ? .systemRed : activity.diskLevel == 2 ? .systemOrange : nil
         button.toolTip = "Sakshin · left-click for the panel, right-click for options"
     }
