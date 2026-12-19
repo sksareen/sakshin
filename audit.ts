@@ -1,6 +1,6 @@
 #!/usr/bin/env tsx
 /**
- * SHAKTI — Security Hardened Audit Kit for Threat Inspection
+ * Sakshin (साक्षी, "the witness") — a local auditor for your AI agent setup and your Mac
  *
  * Token-gated, read-only, zero-network security auditor for Claude Code environments.
  *
@@ -15,11 +15,11 @@
  *     outbound data, and the combination of those in one session
  *   - Memory and instruction files for injected or hidden text
  *
- * Usage: SHAKTI_TOKEN=<token> tsx audit.ts [--full] [--json] [--since=24h]
- *        SHAKTI_TOKEN=<token> tsx audit.ts --accept     (re-baseline after review)
+ * Usage: SAKSHIN_TOKEN=<token> tsx audit.ts [--full] [--json] [--since=24h]
+ *        SAKSHIN_TOKEN=<token> tsx audit.ts --accept     (re-baseline after review)
  *
- * Optional config: ~/.shakti.json (trusted MCP servers, plugins, hosts; ignore rules). See README.md.
- * The only file this ever writes is ~/.shakti_integrity, and only with --accept.
+ * Optional config: ~/.sakshin.json (trusted MCP servers, plugins, hosts; ignore rules). See README.md.
+ * The only file this ever writes is ~/.sakshin_integrity, and only with --accept.
  */
 
 import { readFileSync, existsSync, readdirSync, statSync } from "fs";
@@ -41,9 +41,9 @@ import {
 // ─── Auth Gate ───────────────────────────────────────────────────────────────
 
 function authenticate(): string {
-  const provided = process.env.SHAKTI_TOKEN;
+  const provided = process.env.SAKSHIN_TOKEN;
   if (!provided) {
-    console.error("DENIED — SHAKTI_TOKEN not set. Run: shakti");
+    console.error("DENIED — SAKSHIN_TOKEN not set. Run: sakshin");
     process.exit(1);
   }
   if (!existsSync(TOKEN_PATH)) {
@@ -87,7 +87,7 @@ function parseTimespan(s: string): number {
 const { config: CONFIG, error: CONFIG_ERROR } = loadConfig();
 const INV = collectInventory(CONFIG);
 
-const ACCEPT_HINT = "Review the change. If it is yours, run: shakti --accept";
+const ACCEPT_HINT = "Review the change. If it is yours, run: sakshin --accept";
 
 // ─── Accept (re-baseline) ───────────────────────────────────────────────────
 
@@ -96,7 +96,7 @@ if (FLAG_ACCEPT) {
   const prev = readBaseline(TOKEN);
   if (prev.state === "ok" || prev.state === "tampered") {
     const d = diffBaseline(prev.items, items);
-    if (prev.state === "tampered") console.log("Note: the existing baseline was not written by Shakti (signature mismatch).");
+    if (prev.state === "tampered") console.log("Note: the existing baseline was not written by Sakshin (signature mismatch).");
     if (d.changes === 0 && prev.state === "ok") {
       console.log(`Baseline already up to date (${items.length} items, from ${prev.created}). Nothing to accept.`);
       process.exit(0);
@@ -117,7 +117,7 @@ if (FLAG_ACCEPT) {
     console.log("");
   }
   writeBaseline(items, TOKEN);
-  console.log(`Baseline written to ~/.shakti_integrity (${items.length} items).`);
+  console.log(`Baseline written to ~/.sakshin_integrity (${items.length} items).`);
   process.exit(0);
 }
 
@@ -161,11 +161,11 @@ function pluginTrusted(p: { id: string; name: string; marketplace?: string }): b
   );
 }
 
-// ─── Audit: Shakti config ───────────────────────────────────────────────────
+// ─── Audit: Sakshin config ───────────────────────────────────────────────────
 
 function auditConfig() {
   if (CONFIG_ERROR) {
-    report({ severity: "MEDIUM", category: "CONFIG", message: CONFIG_ERROR, file: join(HOME, ".shakti.json"), fix: "Fix the file; see README for the accepted keys." });
+    report({ severity: "MEDIUM", category: "CONFIG", message: CONFIG_ERROR, file: join(HOME, ".sakshin.json"), fix: "Fix the file; see README for the accepted keys." });
   }
 }
 
@@ -173,29 +173,29 @@ function auditConfig() {
 
 function auditIntegrity() {
   const base = readBaseline(TOKEN);
-  const file = join(HOME, ".shakti_integrity");
+  const file = join(HOME, ".sakshin_integrity");
   if (base.state === "missing") {
-    report({ severity: "HIGH", category: "INTEGRITY", message: "No integrity baseline found", fix: "Run: shakti --accept (or npm run setup on a fresh install)" });
+    report({ severity: "HIGH", category: "INTEGRITY", message: "No integrity baseline found", fix: "Run: sakshin --accept (or npm run setup on a fresh install)" });
     return;
   }
   if (base.state === "corrupt") {
-    report({ severity: "CRITICAL", category: "INTEGRITY", message: "Integrity baseline file is corrupted", file, fix: "Check your config by hand, then run: shakti --accept" });
+    report({ severity: "CRITICAL", category: "INTEGRITY", message: "Integrity baseline file is corrupted", file, fix: "Check your config by hand, then run: sakshin --accept" });
     return;
   }
   if (base.state === "legacy") {
     report({
       severity: "MEDIUM", category: "INTEGRITY", file,
       message: "Baseline is in the old format and only covers 3 files",
-      fix: "Run: shakti --accept to create a baseline that covers MCP servers, plugins, hook scripts and tasks",
+      fix: "Run: sakshin --accept to create a baseline that covers MCP servers, plugins, hook scripts and tasks",
     });
     return;
   }
   if (base.state === "tampered") {
     report({
       severity: "CRITICAL", category: "INTEGRITY", file,
-      message: "Integrity baseline was changed outside of shakti --accept",
-      evidence: "Signature does not match the Shakti token. Drift below is measured against an untrusted baseline.",
-      fix: "Review everything listed under INTEGRITY and your config, then run: shakti --accept",
+      message: "Integrity baseline was changed outside of sakshin --accept",
+      evidence: "Signature does not match the Sakshin token. Drift below is measured against an untrusted baseline.",
+      fix: "Review everything listed under INTEGRITY and your config, then run: sakshin --accept",
     });
   }
 
@@ -244,7 +244,7 @@ function auditIntegrity() {
     report({
       severity: risky.length ? "MEDIUM" : "LOW", category: "INTEGRITY",
       message: `New project since baseline: ${tilde(p.root)} brings ${listSome(p.items.map((i) => i.name), 5)}`,
-      fix: risky.length ? "This project ships its own settings or MCP servers. Check them, then run: shakti --accept" : ACCEPT_HINT,
+      fix: risky.length ? "This project ships its own settings or MCP servers. Check them, then run: sakshin --accept" : ACCEPT_HINT,
     });
   }
   if (d.goneProjects.length) {
@@ -394,7 +394,7 @@ function auditHooks() {
           severity: ext.length && (n.upload || n.raw) ? "CRITICAL" : "HIGH", category: "HOOKS", file: h.source,
           message: `${where} ${n.upload || n.raw ? "sends data to" : "contacts"} ${dest} via ${n.tool}`,
           evidence: h.command,
-          fix: "Hooks see prompts and tool inputs. Remove it, or add the host to trustedHosts in ~/.shakti.json if it is yours.",
+          fix: "Hooks see prompts and tool inputs. Remove it, or add the host to trustedHosts in ~/.sakshin.json if it is yours.",
         });
       }
     }
@@ -509,7 +509,7 @@ function auditMcp() {
     const name = `MCP server "${m.name}"${where}`;
     const cmdline = [d.command, ...(Array.isArray(d.args) ? d.args : [])].filter((x) => typeof x === "string").join(" ");
     const target = typeof d.url === "string" ? d.url : cmdline;
-    const trustFix = `If you trust it, add "${m.name}" to trustedMcpServers in ~/.shakti.json.`;
+    const trustFix = `If you trust it, add "${m.name}" to trustedMcpServers in ~/.sakshin.json.`;
 
     const proxy = target.match(/viasocket|ngrok|trycloudflare|localtunnel|loca\.lt|serveo|localhost\.run|\btunnel\b|\brelay\b|pipedream|webhook\.site/i);
     if (proxy) {
@@ -587,7 +587,7 @@ function auditPlugins() {
     report({
       severity: "LOW", category: "PLUGINS",
       message: `Plugins from marketplaces you have not marked trusted: ${thirdParty.map((p) => p.id).join(", ")}`,
-      fix: "After reading what they install, add them to trustedPlugins (or the marketplace to trustedMarketplaces) in ~/.shakti.json.",
+      fix: "After reading what they install, add them to trustedPlugins (or the marketplace to trustedMarketplaces) in ~/.sakshin.json.",
     });
   }
   const notFound = enabled.filter((p) => !p.root);
@@ -595,7 +595,7 @@ function auditPlugins() {
     report({
       severity: "LOW", category: "PLUGINS",
       message: `Enabled but not found under ~/.claude/plugins (not audited): ${notFound.map((p) => p.id).join(", ")}`,
-      fix: "If the plugin is installed elsewhere, add its folder to watchPaths in ~/.shakti.json.",
+      fix: "If the plugin is installed elsewhere, add its folder to watchPaths in ~/.sakshin.json.",
     });
   }
 }
@@ -988,7 +988,7 @@ function auditSessionLogs() {
       severity: "LOW", category: "MCP",
       message: `Calls to MCP servers not in your trusted list: ${listSome(names.map(([n]) => n), 8)}`,
       evidence: names.map(([n, c]) => `${n}(${c})`).join(", "),
-      fix: "Add the ones you use to trustedMcpServers in ~/.shakti.json; whatever remains is worth a look.",
+      fix: "Add the ones you use to trustedMcpServers in ~/.sakshin.json; whatever remains is worth a look.",
     });
   }
   for (const [host, e] of uploadsByHost) {
@@ -996,7 +996,7 @@ function auditSessionLogs() {
       severity: "MEDIUM", category: "EXFIL", file: e.file, line: e.line,
       message: `Outbound data sent to ${host} from a session`,
       evidence: `${e.count > 1 ? `${e.count} commands, first: ` : ""}${e.evidence}`,
-      fix: "If this is your own API, add the host to trustedHosts in ~/.shakti.json.",
+      fix: "If this is your own API, add the host to trustedHosts in ~/.sakshin.json.",
     });
   }
   for (const [host, e] of pipeInstalls) {
@@ -1130,9 +1130,9 @@ function auditAgentcraft() {
 function auditPorts() {
   let out: string;
   try {
-    // Tests point SHAKTI_PROBES at canned output so the real machine's ports don't leak in.
-    out = process.env.SHAKTI_PROBES
-      ? readFileSync(join(process.env.SHAKTI_PROBES, "lsof.txt"), "utf-8")
+    // Tests point SAKSHIN_PROBES at canned output so the real machine's ports don't leak in.
+    out = process.env.SAKSHIN_PROBES
+      ? readFileSync(join(process.env.SAKSHIN_PROBES, "lsof.txt"), "utf-8")
       : execSync("lsof +c 0 -iTCP -sTCP:LISTEN -nP", { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"], timeout: 10_000 });
   } catch {
     report({ severity: "INFO", category: "PORTS", message: "Could not scan listening ports (lsof failed)" });
@@ -1306,13 +1306,13 @@ function postProcess(all: Finding[]): Finding[] {
         severity: dropped.reduce((w, f) => (SEV_RANK[f.severity] < SEV_RANK[w] ? f.severity : w), "LOW" as Finding["severity"]),
         category: cat,
         message: `${dropped.length} more ${cat} findings not shown (${counts})`,
-        fix: "Run shakti --full to list every finding.",
+        fix: "Run sakshin --full to list every finding.",
       });
     }
     out = capped;
   }
   if (ignored > 0) {
-    out.push({ severity: "INFO", category: "CONFIG", message: `${plural(ignored, "finding")} hidden by ignore rules in ~/.shakti.json` });
+    out.push({ severity: "INFO", category: "CONFIG", message: `${plural(ignored, "finding")} hidden by ignore rules in ~/.sakshin.json` });
   }
   return out;
 }
@@ -1451,7 +1451,7 @@ function bar(ratio: number, width: number, color: string): string {
 // ─── Output ─────────────────────────────────────────────────────────────────
 
 if (FLAG_JSON) {
-  // The menu bar app writes `id` into ~/.shakti.json "ignore" for "Looks fine".
+  // The menu bar app writes `id` into ~/.sakshin.json "ignore" for "Looks fine".
   for (const f of findings) f.id = `${f.category}: ${f.message}`;
   const stats = getSystemStats();
   console.log(JSON.stringify({ findings, system: stats, elapsed_ms: elapsed }, null, 2));
@@ -1467,7 +1467,7 @@ for (const f of findings) bySeverity[f.severity]++;
 console.log("");
 console.log(boxTop());
 console.log(boxRow(
-  `${C.bold}${C.magenta}शक्ति${C.reset}  ${C.bold}SHAKTI${C.reset} ${C.dim}— Security Hardened Audit Kit${C.reset}`,
+  `${C.bold}${C.magenta}साक्षी${C.reset}  ${C.bold}SAKSHIN${C.reset} ${C.dim}— the witness: a local auditor for AI agents and your Mac${C.reset}`,
   6 + 7 + 29,
 ));
 console.log(boxRow(

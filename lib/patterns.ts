@@ -317,7 +317,7 @@ const SECRET_PATHS: { cls: string; high: boolean; re: RegExp }[] = [
   { cls: "docker-auth", high: true, re: /\.docker\/config\.json\b/ },
   { cls: "gpg-private-key", high: true, re: /\.gnupg\/(?:private-keys|secring)/ },
   { cls: "claude-credentials", high: true, re: /\.claude\/\.credentials\.json\b/ },
-  { cls: "shakti-token", high: true, re: /\.shakti_token\b/ },
+  { cls: "sakshin-token", high: true, re: /\.sakshin_token\b/ },
   { cls: "env-file", high: false, re: /(?:^|[\s\/"'=@<])\.env(?:\.(?!example|sample|template|dist|defaults|schema|d\.ts)[\w-]+)?(?=$|[\s"';|&)>])/ },
 ];
 
@@ -605,8 +605,8 @@ const DESTRUCTIVE: { label: string; re: RegExp }[] = [
 
 export function analyzeBash(raw: string): BashAnalysis {
   const scripts: { tool: string; body: string }[] = [];
-  // Running Shakti itself (SHAKTI_TOKEN=$(cat ~/.shakti_token) … audit.ts) is not a credential grab.
-  const own = raw.replace(/SHAKTI_TOKEN=["']?\$\(\s*cat\s+[^)]*\.shakti_token\s*\)["']?/g, "SHAKTI_TOKEN=");
+  // Running Sakshin itself (SAKSHIN_TOKEN=$(cat ~/.sakshin_token) … audit.ts) is not a credential grab.
+  const own = raw.replace(/SAKSHIN_TOKEN=["']?\$\(\s*cat\s+[^)]*\.sakshin_token\s*\)["']?/g, "SAKSHIN_TOKEN=");
   const cmd = stripHeredocs(own.length > 20_000 ? own.slice(0, 20_000) : own, scripts);
   const secrets = new Map<string, SecretRef>();
   const net: NetUse[] = [];
@@ -679,14 +679,14 @@ export function scanScript(content: string, trustedHosts: string[], fileName = "
     issues.push({
       severity: "HIGH",
       message: `sends data to ${shellDest.slice(0, 4).join(", ")} via ${[...new Set(shellNet.map((n) => n.tool))].join(", ")}`,
-      fix: "Read the script. If the destination is expected, add the host to trustedHosts in ~/.shakti.json.",
+      fix: "Read the script. If the destination is expected, add the host to trustedHosts in ~/.sakshin.json.",
     });
   }
   if (net && hosts.length) {
     issues.push({
       severity: "HIGH",
       message: `talks to external host${hosts.length > 1 ? "s" : ""}: ${hosts.slice(0, 4).join(", ")}${hosts.length > 4 ? ` and ${hosts.length - 4} more` : ""}`,
-      fix: "Read the script. If the destination is expected, add the host to trustedHosts in ~/.shakti.json.",
+      fix: "Read the script. If the destination is expected, add the host to trustedHosts in ~/.sakshin.json.",
     });
   } else if (net && !urlHosts(code).length) {
     issues.push({ severity: "LOW", message: "can make network calls (destination not visible in the script)" });

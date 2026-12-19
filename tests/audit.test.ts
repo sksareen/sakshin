@@ -22,7 +22,7 @@ const find = (fs: Finding[], category: string, re: RegExp) => fs.filter((f) => f
 
 describe("auth gate", () => {
   it("refuses to run without a token", () => {
-    const r = run(makeHome("empty"), ["--json"], { SHAKTI_TOKEN: undefined });
+    const r = run(makeHome("empty"), ["--json"], { SAKSHIN_TOKEN: undefined });
     assert.equal(r.status, 1);
     assert.match(r.stderr, /^DENIED/);
     assert.equal(r.stdout, "");
@@ -30,11 +30,11 @@ describe("auth gate", () => {
   it("refuses a wrong token, also for --accept", () => {
     const home = makeHome("empty");
     for (const args of [["--json"], ["--accept"]]) {
-      const r = run(home, args, { SHAKTI_TOKEN: "wrong" });
+      const r = run(home, args, { SAKSHIN_TOKEN: "wrong" });
       assert.equal(r.status, 1);
       assert.match(r.stderr, /^DENIED/);
     }
-    assert.throws(() => readFileSync(join(home, ".shakti_integrity")));
+    assert.throws(() => readFileSync(join(home, ".sakshin_integrity")));
   });
 });
 
@@ -123,15 +123,15 @@ describe("clean profile", () => {
     assert.deepEqual(r.findings.filter((f) => f.category === "HOOKS" && f.severity !== "INFO"), []);
   });
 
-  it("honours ~/.shakti.json (trusted lists, ignore rules) and reports a broken one", () => {
+  it("honours ~/.sakshin.json (trusted lists, ignore rules) and reports a broken one", () => {
     const home = makeHome("clean");
-    writeFileSync(join(home, ".shakti.json"), JSON.stringify({ trustedPlugins: ["point@point-mac"], ignore: ["PLUGINS: Plugins that can send"] }));
+    writeFileSync(join(home, ".sakshin.json"), JSON.stringify({ trustedPlugins: ["point@point-mac"], ignore: ["PLUGINS: Plugins that can send"] }));
     let r = audit(home);
     assert.equal(find(r.findings, "PLUGINS", /not marked trusted/).length, 0);
     assert.equal(find(r.findings, "PLUGINS", /can send messages out/).length, 0);
     assert.equal(find(r.findings, "CONFIG", /1 finding hidden by ignore rules/).length, 1);
 
-    writeFileSync(join(home, ".shakti.json"), "{ not json");
+    writeFileSync(join(home, ".sakshin.json"), "{ not json");
     r = audit(home);
     assert.equal(find(r.findings, "CONFIG", /not a valid JSON object/)[0].severity, "MEDIUM");
   });
@@ -154,7 +154,7 @@ describe("dirty profile", () => {
   const raw = r.stdout;
 
   const EXPECT: [string, Finding["severity"], RegExp][] = [
-    // Shakti config
+    // Sakshin config
     ["CONFIG", "MEDIUM", /unknown keys bogusKey/],
     ["CONFIG", "INFO", /hidden by ignore rules/],
     ["INTEGRITY", "HIGH", /No integrity baseline/],
@@ -324,7 +324,7 @@ describe("integrity baseline", () => {
       const hit = drift.find((f) => re.test(f.message));
       assert.ok(hit, `no drift finding matches ${re}\n${show(drift)}`);
       assert.equal(hit.severity, sev, hit.message);
-      assert.match(hit.fix ?? "", /shakti --accept/);
+      assert.match(hit.fix ?? "", /sakshin --accept/);
     }
     assert.equal(drift.length, expect.length, show(drift));
 
@@ -365,14 +365,14 @@ describe("integrity baseline", () => {
   it("detects a baseline edited by hand, an old-format one and a corrupt one", () => {
     const home = makeHome("clean");
     accept(home);
-    const file = join(home, ".shakti_integrity");
+    const file = join(home, ".sakshin_integrity");
     assert.equal(readFileSync(file, "utf-8").includes(home), false, "baseline keys use ~, not absolute paths");
 
     // Attacker adds a hook, then rewrites the stored hash list without the token.
     edit(file, (j) => { j.items[Object.keys(j.items)[0]] = "0".repeat(64); });
     let f = integrity(home);
     assert.equal(f[0].severity, "CRITICAL");
-    assert.match(f[0].message, /changed outside of shakti --accept/);
+    assert.match(f[0].message, /changed outside of sakshin --accept/);
     accept(home);
     assert.deepEqual(integrity(home).map((x) => x.severity), ["INFO"]);
 
@@ -406,11 +406,11 @@ describe("integrity baseline", () => {
     run(home, []);
     assert.deepEqual(snapshot(), before, "a plain audit writes nothing");
     accept(home);
-    assert.deepEqual(snapshot().filter((l) => !before.includes(l)).map((l) => l.split(":")[0]), ["/.shakti_integrity"]);
+    assert.deepEqual(snapshot().filter((l) => !before.includes(l)).map((l) => l.split(":")[0]), ["/.sakshin_integrity"]);
   });
 });
 
-// ─── Shakti reading itself ──────────────────────────────────────────────────
+// ─── Sakshin reading itself ──────────────────────────────────────────────────
 
 describe("self-flagging", () => {
   it("does not flag its own source, tests or docs when an agent reads them", () => {
@@ -431,7 +431,7 @@ describe("self-flagging", () => {
       push("Bash", { command: `cat ${f}` }, text);
       push("Bash", { command: `git show HEAD:${f}` }, text);
     }
-    const dir = join(home, ".claude/projects/-coding-shakti");
+    const dir = join(home, ".claude/projects/-coding-sakshin");
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, "self.jsonl"), lines.join("\n") + "\n");
     accept(home);

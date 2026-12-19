@@ -171,7 +171,7 @@ struct MemoryBlock: View {
 // Storage: free space, with a helper when it runs low.
 struct StorageBlock: View {
     @EnvironmentObject var activity: ActivityMonitor
-    @EnvironmentObject var store: ShaktiStore
+    @EnvironmentObject var store: SakshinStore
 
     var body: some View {
         MacBlock(title: "Storage", icon: "internaldrive", iconColor: diskColor == .secondary ? .secondary : diskColor,

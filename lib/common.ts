@@ -1,5 +1,5 @@
 /**
- * Shared helpers for Shakti: paths, safe file access, config, masking.
+ * Shared helpers for Sakshin: paths, safe file access, config, masking.
  * No side effects, no network.
  */
 import { readFileSync, readdirSync, statSync } from "fs";
@@ -12,9 +12,9 @@ export const CLAUDE_DIR = join(HOME, ".claude");
 export const CLAUDE_JSON = join(HOME, ".claude.json");
 export const PROJECTS_DIR = join(CLAUDE_DIR, "projects");
 export const PLUGINS_DIR = join(CLAUDE_DIR, "plugins");
-export const TOKEN_PATH = join(HOME, ".shakti_token");
-export const INTEGRITY_PATH = join(HOME, ".shakti_integrity");
-export const CONFIG_PATH = join(HOME, ".shakti.json");
+export const TOKEN_PATH = join(HOME, ".sakshin_token");
+export const INTEGRITY_PATH = join(HOME, ".sakshin_integrity");
+export const CONFIG_PATH = join(HOME, ".sakshin.json");
 
 export type Severity = "CRITICAL" | "HIGH" | "MEDIUM" | "LOW" | "INFO";
 
@@ -27,7 +27,7 @@ export interface Finding {
   evidence?: string;
   /** Short "what to do about it" hint. Optional; older consumers ignore it. */
   fix?: string;
-  /** Stable key for "Looks fine" (goes into ~/.shakti.json ignore). Set at output. */
+  /** Stable key for "Looks fine" (goes into ~/.sakshin.json ignore). Set at output. */
   id?: string;
 }
 
@@ -121,9 +121,9 @@ export function untilde(p: string): string {
   return p.startsWith("~/") ? join(HOME, p.slice(2)) : p;
 }
 
-// ─── Config (~/.shakti.json) ────────────────────────────────────────────────
+// ─── Config (~/.sakshin.json) ────────────────────────────────────────────────
 
-export interface ShaktiConfig {
+export interface SakshinConfig {
   trustedMcpServers: string[];
   trustedPlugins: string[];
   trustedMarketplaces: string[];
@@ -136,7 +136,7 @@ export interface ShaktiConfig {
   ignore: string[];
 }
 
-export const DEFAULT_CONFIG: ShaktiConfig = {
+export const DEFAULT_CONFIG: SakshinConfig = {
   trustedMcpServers: ["sauron", "point", "coop"],
   trustedPlugins: [],
   trustedMarketplaces: ["claude-plugins-official"],
@@ -149,15 +149,15 @@ export const DEFAULT_CONFIG: ShaktiConfig = {
   ignore: [],
 };
 
-export function loadConfig(): { config: ShaktiConfig; error?: string; present: boolean } {
-  const config: ShaktiConfig = JSON.parse(JSON.stringify(DEFAULT_CONFIG));
+export function loadConfig(): { config: SakshinConfig; error?: string; present: boolean } {
+  const config: SakshinConfig = JSON.parse(JSON.stringify(DEFAULT_CONFIG));
   const r = readJson(CONFIG_PATH);
   if (!r) return { config, present: false };
   if (r.malformed || typeof r.json !== "object" || r.json === null || Array.isArray(r.json)) {
-    return { config, present: true, error: "~/.shakti.json is not a valid JSON object; using defaults" };
+    return { config, present: true, error: "~/.sakshin.json is not a valid JSON object; using defaults" };
   }
   const bad: string[] = [];
-  for (const key of Object.keys(DEFAULT_CONFIG) as (keyof ShaktiConfig)[]) {
+  for (const key of Object.keys(DEFAULT_CONFIG) as (keyof SakshinConfig)[]) {
     const v = r.json[key];
     if (v === undefined) continue;
     const wantNum = key === "ignorePorts";
@@ -175,7 +175,7 @@ export function loadConfig(): { config: ShaktiConfig; error?: string; present: b
     bad.length ? `wrong type for ${bad.join(", ")}` : "",
     unknown.length ? `unknown keys ${unknown.join(", ")}` : "",
   ].filter(Boolean);
-  return { config, present: true, error: problems.length ? `~/.shakti.json: ${problems.join("; ")}` : undefined };
+  return { config, present: true, error: problems.length ? `~/.sakshin.json: ${problems.join("; ")}` : undefined };
 }
 
 // ─── Hosts ──────────────────────────────────────────────────────────────────

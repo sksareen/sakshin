@@ -86,12 +86,12 @@ struct AuditReport: Decodable {
 // ─── Running the auditor ────────────────────────────────────────────────────
 
 /// Runs `audit.ts --json` through the project's own tsx, with the token from
-/// ~/.shakti_token. GUI apps don't get the shell PATH, so node is looked up.
-enum ShaktiRunner {
+/// ~/.sakshin_token. GUI apps don't get the shell PATH, so node is looked up.
+enum SakshinRunner {
     static let home = FileManager.default.homeDirectoryForCurrentUser.path
 
-    static var shaktiDir: String {
-        UserDefaults.standard.string(forKey: "shaktiDir") ?? "\(home)/coding/shakti"
+    static var sakshinDir: String {
+        UserDefaults.standard.string(forKey: "sakshinDir") ?? "\(home)/coding/sakshin"
     }
 
     static let nodePath: String? = {
@@ -99,14 +99,14 @@ enum ShaktiRunner {
         var candidates = [
             "/opt/homebrew/bin/node",
             "/usr/local/bin/node",
-            "\(ShaktiRunner.home)/.volta/bin/node",
+            "\(SakshinRunner.home)/.volta/bin/node",
         ]
-        let nvm = "\(ShaktiRunner.home)/.nvm/versions/node"
+        let nvm = "\(SakshinRunner.home)/.nvm/versions/node"
         if let versions = try? fm.contentsOfDirectory(atPath: nvm) {
             for v in versions.sorted(by: >) { candidates.append("\(nvm)/\(v)/bin/node") }
         }
         if let hit = candidates.first(where: { fm.isExecutableFile(atPath: $0) }) { return hit }
-        if let r = try? ShaktiRunner.run("/bin/zsh", ["-lc", "command -v node"], env: nil, cwd: nil),
+        if let r = try? SakshinRunner.run("/bin/zsh", ["-lc", "command -v node"], env: nil, cwd: nil),
            let p = String(data: r.out, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
            fm.isExecutableFile(atPath: p) {
             return p
@@ -115,13 +115,13 @@ enum ShaktiRunner {
     }()
 
     enum Failure: LocalizedError {
-        case noNode, noShakti(String), noToken, denied(String), badOutput(String)
+        case noNode, noSakshin(String), noToken, denied(String), badOutput(String)
 
         var errorDescription: String? {
             switch self {
             case .noNode: return "Couldn't find node. Install Node, or check your PATH."
-            case .noShakti(let dir): return "No Shakti install at \(dir). Run npm install there."
-            case .noToken: return "No ~/.shakti_token yet. Run npm run setup in the Shakti folder."
+            case .noSakshin(let dir): return "No Sakshin install at \(dir). Run npm install there."
+            case .noToken: return "No ~/.sakshin_token yet. Run npm run setup in the Sakshin folder."
             case .denied(let msg): return msg
             case .badOutput(let msg): return "The audit didn't return a report. \(msg)"
             }
@@ -172,7 +172,7 @@ enum ShaktiRunner {
         }
     }
 
-    /// Re-baseline: tells Shakti the current config is yours.
+    /// Re-baseline: tells Sakshin the current config is yours.
     static func accept() async throws {
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
             DispatchQueue.global(qos: .userInitiated).async {
@@ -184,15 +184,15 @@ enum ShaktiRunner {
 
     private static func runTsx(_ extra: [String]) throws -> (out: Data, errText: String) {
         guard let node = nodePath else { throw Failure.noNode }
-        let dir = shaktiDir
+        let dir = sakshinDir
         let tsx = "\(dir)/node_modules/tsx/dist/cli.mjs"
         guard FileManager.default.fileExists(atPath: "\(dir)/audit.ts"),
-              FileManager.default.fileExists(atPath: tsx) else { throw Failure.noShakti(dir) }
-        guard let token = try? String(contentsOfFile: "\(home)/.shakti_token", encoding: .utf8)
+              FileManager.default.fileExists(atPath: tsx) else { throw Failure.noSakshin(dir) }
+        guard let token = try? String(contentsOfFile: "\(home)/.sakshin_token", encoding: .utf8)
             .trimmingCharacters(in: .whitespacesAndNewlines), !token.isEmpty else { throw Failure.noToken }
 
         var env = ProcessInfo.processInfo.environment
-        env["SHAKTI_TOKEN"] = token
+        env["SAKSHIN_TOKEN"] = token
         // lsof, sysctl and vm_stat live in the system dirs; keep node's dir too.
         let nodeDir = (node as NSString).deletingLastPathComponent
         env["PATH"] = "\(nodeDir):/usr/bin:/bin:/usr/sbin:/sbin:" + (env["PATH"] ?? "")
@@ -204,17 +204,17 @@ enum ShaktiRunner {
     }
 }
 
-// ─── "Looks fine" list (~/.shakti.json → ignore) ───────────────────────────
+// ─── "Looks fine" list (~/.sakshin.json → ignore) ───────────────────────────
 
-enum ShaktiConfigFile {
-    static var path: String { "\(ShaktiRunner.home)/.shakti.json" }
+enum SakshinConfigFile {
+    static var path: String { "\(SakshinRunner.home)/.sakshin.json" }
 
     static func addIgnore(_ key: String) throws {
         var obj: [String: Any] = [:]
         if let data = FileManager.default.contents(atPath: path), !data.isEmpty {
             guard let parsed = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                throw NSError(domain: "Shakti", code: 1,
-                              userInfo: [NSLocalizedDescriptionKey: "~/.shakti.json isn't a JSON object; fix it first."])
+                throw NSError(domain: "Sakshin", code: 1,
+                              userInfo: [NSLocalizedDescriptionKey: "~/.sakshin.json isn't a JSON object; fix it first."])
             }
             obj = parsed
         }
@@ -226,31 +226,31 @@ enum ShaktiConfigFile {
     }
 }
 
-// ─── Flags for attic (~/.attic/flags/shakti.json) ───────────────────────────
+// ─── Flags for attic (~/.attic/flags/sakshin.json) ───────────────────────────
 
 /// After each scan, the findings about one agent chat go where `attic work` reads them, so a chat
-/// Shakti flags high or critical shows as stopped there (and in Point's Projects tab). Written only
+/// Sakshin flags high or critical shows as stopped there (and in Point's Projects tab). Written only
 /// when attic's folder exists; holds the chat id, severity and message, no evidence.
 enum AtticFlags {
     static func write(_ r: AuditReport) {
-        let dir = "\(ShaktiRunner.home)/.attic"
+        let dir = "\(SakshinRunner.home)/.attic"
         guard FileManager.default.fileExists(atPath: dir) else { return }
         let flags: [[String: String]] = r.findings.compactMap { f in
             guard let file = f.file, file.hasSuffix(".jsonl") else { return nil }
             let chat = ((file as NSString).lastPathComponent as NSString).deletingPathExtension
             return ["chat": chat, "severity": f.severity.rawValue.lowercased(), "category": f.category, "note": f.message]
         }
-        let obj: [String: Any] = ["tool": "shakti", "written_at": ISO8601DateFormatter().string(from: Date()), "flags": flags]
+        let obj: [String: Any] = ["tool": "sakshin", "written_at": ISO8601DateFormatter().string(from: Date()), "flags": flags]
         guard let data = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys]) else { return }
         try? FileManager.default.createDirectory(atPath: "\(dir)/flags", withIntermediateDirectories: true)
-        try? data.write(to: URL(fileURLWithPath: "\(dir)/flags/shakti.json"), options: .atomic)
+        try? data.write(to: URL(fileURLWithPath: "\(dir)/flags/sakshin.json"), options: .atomic)
     }
 }
 
 // ─── Store ──────────────────────────────────────────────────────────────────
 
 @MainActor
-final class ShaktiStore: ObservableObject {
+final class SakshinStore: ObservableObject {
     @Published var report: AuditReport?
     @Published var lastScan: Date?
     @Published var scanning = false
@@ -299,7 +299,7 @@ final class ShaktiStore: ObservableObject {
         scanning = true
         defer { scanning = false }
         do {
-            let r = try await ShaktiRunner.audit(since: since)
+            let r = try await SakshinRunner.audit(since: since)
             report = r
             lastScan = Date()
             error = nil
@@ -317,10 +317,10 @@ final class ShaktiStore: ObservableObject {
         guard !fresh.isEmpty else { return }
         let content = UNMutableNotificationContent()
         if fresh.count == 1, let f = fresh.first {
-            content.title = "Shakti: \(f.severity.label.lowercased()) · \(f.category.capitalized)"
+            content.title = "Sakshin: \(f.severity.label.lowercased()) · \(f.category.capitalized)"
             content.body = f.message
         } else {
-            content.title = "Shakti found \(fresh.count) new issues"
+            content.title = "Sakshin found \(fresh.count) new issues"
             content.body = fresh.prefix(3).map { $0.message }.joined(separator: "\n")
         }
         content.sound = fresh.contains { $0.severity == .critical } ? .default : nil
@@ -332,10 +332,10 @@ final class ShaktiStore: ObservableObject {
 
     // ── Per-finding actions ──
 
-    /// "Looks fine": never show this finding again (stored in ~/.shakti.json).
+    /// "Looks fine": never show this finding again (stored in ~/.sakshin.json).
     func looksFine(_ f: Finding) {
         do {
-            try ShaktiConfigFile.addIgnore(f.ignoreKey)
+            try SakshinConfigFile.addIgnore(f.ignoreKey)
             report?.findings.removeAll { $0.ignoreKey == f.ignoreKey }
         } catch {
             self.error = "Couldn't save: \(error.localizedDescription)"
@@ -346,7 +346,7 @@ final class ShaktiStore: ObservableObject {
     func acceptChanges() async {
         scanning = true
         do {
-            try await ShaktiRunner.accept()
+            try await SakshinRunner.accept()
             scanning = false
             await scan()
         } catch {
@@ -359,7 +359,7 @@ final class ShaktiStore: ObservableObject {
     /// explain, propose the smallest fix and wait for an OK before changing anything.
     func fixWithClaude(_ f: Finding) {
         var brief = """
-        My local security auditor Shakti flagged this in my Claude Code setup. In 2-3 sentences, tell me \
+        My local security auditor Sakshin flagged this in my Claude Code setup. In 2-3 sentences, tell me \
         whether it's a real risk or noise. Then propose the smallest fix and wait for my OK before changing anything. \
         If it's noise, say so and stop.
 
@@ -367,13 +367,13 @@ final class ShaktiStore: ObservableObject {
         """
         if let file = f.file { brief += "\nFile: \(file)" + (f.line.map { ":\($0)" } ?? "") }
         if let ev = f.evidence { brief += "\nEvidence: \(ev)" }
-        if let fix = f.fix { brief += "\nShakti's suggestion: \(fix)" }
+        if let fix = f.fix { brief += "\nSakshin's suggestion: \(fix)" }
         let script = """
         #!/bin/zsh -l
         cd ~
         claude \(shellQuote(brief))
         """
-        openCommandFile(script, name: "shakti-fix.command")
+        openCommandFile(script, name: "sakshin-fix.command")
     }
 
     /// "Free up space…": Claude finds what's big and safe to clear, and asks before deleting.
@@ -389,7 +389,7 @@ final class ShaktiStore: ObservableObject {
         cd ~
         claude \(shellQuote(brief))
         """
-        openCommandFile(script, name: "shakti-space.command")
+        openCommandFile(script, name: "sakshin-space.command")
     }
 
     private func openCommandFile(_ script: String, name: String) {
@@ -407,10 +407,10 @@ final class ShaktiStore: ObservableObject {
     func openFullReport() {
         let script = """
         #!/bin/zsh -l
-        cd \(shellQuote(ShaktiRunner.shaktiDir))
-        SHAKTI_TOKEN=$(cat ~/.shakti_token) npx tsx audit.ts --full --since=\(since)
+        cd \(shellQuote(SakshinRunner.sakshinDir))
+        SAKSHIN_TOKEN=$(cat ~/.sakshin_token) npx tsx audit.ts --full --since=\(since)
         """
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("shakti-report.command")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("sakshin-report.command")
         do {
             try script.write(to: url, atomically: true, encoding: .utf8)
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)

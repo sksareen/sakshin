@@ -5,7 +5,7 @@ import SwiftUI
 // on screen, pinned footer. Spacing sits on an 8pt grid.
 
 struct PanelView: View {
-    @EnvironmentObject var store: ShaktiStore
+    @EnvironmentObject var store: SakshinStore
     @EnvironmentObject var activity: ActivityMonitor
     @AppStorage("showInfo") private var showInfo = false
     @State private var contentHeight: CGFloat = 120
@@ -95,7 +95,7 @@ private struct ContentHeightKey: PreferenceKey {
 // ─── Header ─────────────────────────────────────────────────────────────────
 
 struct HeaderView: View {
-    @EnvironmentObject var store: ShaktiStore
+    @EnvironmentObject var store: SakshinStore
 
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
@@ -145,7 +145,7 @@ struct HeaderView: View {
     }
 
     private var headline: String {
-        guard let r = store.report else { return "Shakti" }
+        guard let r = store.report else { return "Sakshin" }
         let crit = r.count(.critical), high = r.count(.high)
         if crit > 0 { return crit == 1 ? "1 critical issue" : "\(crit) critical issues" }
         if high > 0 { return high == 1 ? "1 thing needs you" : "\(high) things need you" }
@@ -217,7 +217,7 @@ struct TriagedFindings: View {
 
 /// Reassuring empty state for when nothing needs a person.
 struct AllClearView: View {
-    @EnvironmentObject var store: ShaktiStore
+    @EnvironmentObject var store: SakshinStore
 
     var body: some View {
         VStack(spacing: 8) {
@@ -240,7 +240,7 @@ struct AllClearView: View {
         let mins = store.intervalMinutes
         let base = "No risky activity in the \(Fmt.window(store.since))."
         if mins <= 0 { return base }
-        return base + (mins == 60 ? " Shakti checks again every hour." : " Shakti checks again every \(mins) minutes.")
+        return base + (mins == 60 ? " Sakshin checks again every hour." : " Sakshin checks again every \(mins) minutes.")
     }
 }
 
@@ -250,7 +250,7 @@ struct FindingRow: View {
     let finding: Finding
     /// Needs-you rows show actions inline; quieter notes keep them in Details.
     let prominent: Bool
-    @EnvironmentObject var store: ShaktiStore
+    @EnvironmentObject var store: SakshinStore
     @State private var open = false
     @State private var hover = false
 
@@ -539,7 +539,7 @@ struct ErrorBanner: View {
 // ─── Footer & settings ──────────────────────────────────────────────────────
 
 struct FooterView: View {
-    @EnvironmentObject var store: ShaktiStore
+    @EnvironmentObject var store: SakshinStore
     @AppStorage("since") private var since = "24h"
     @AppStorage("intervalMinutes") private var interval = 15
     @AppStorage("showInfo") private var showInfo = false
@@ -578,8 +578,8 @@ struct FooterView: View {
                 Toggle("Show info findings", isOn: $showInfo)
                 Divider()
                 Toggle("Open at login", isOn: $atLogin)
-                Button("Open Shakti folder") {
-                    NSWorkspace.shared.open(URL(fileURLWithPath: ShaktiRunner.shaktiDir))
+                Button("Open Sakshin folder") {
+                    NSWorkspace.shared.open(URL(fileURLWithPath: SakshinRunner.sakshinDir))
                 }
             } label: {
                 Image(systemName: "gearshape")

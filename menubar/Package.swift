@@ -2,9 +2,9 @@
 import PackageDescription
 
 let package = Package(
-    name: "ShaktiBar",
+    name: "SakshinBar",
     platforms: [.macOS(.v13)],
     targets: [
-        .executableTarget(name: "ShaktiBar", path: "Sources/ShaktiBar")
+        .executableTarget(name: "SakshinBar", path: "Sources/SakshinBar")
     ]
 )

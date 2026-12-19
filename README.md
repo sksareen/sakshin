@@ -1,4 +1,4 @@
-# Shakti
+# Sakshin
 
 A local security auditor for a Claude Code setup on macOS. It is read-only, makes no network calls, and will not run without your token. Every finding above INFO comes with a one-line "what to do about it".
 
@@ -21,10 +21,10 @@ Projects are the paths listed in `~/.claude.json` (plus `projectRoots` from the 
 
 ```bash
 npm install
-npm run setup     # writes ~/.shakti_token and the first baseline, prints a shell alias
-shakti            # last 24h
-shakti --since=7d --full
-shakti --json     # { findings, system, elapsed_ms } for the menu bar app
+npm run setup     # writes ~/.sakshin_token and the first baseline, prints a shell alias
+sakshin            # last 24h
+sakshin --since=7d --full
+sakshin --json     # { findings, system, elapsed_ms } for the menu bar app
 ```
 
 Exit code: 2 if anything is critical, 1 if anything is high (terminal mode only), else 0.
@@ -34,12 +34,12 @@ Exit code: 2 if anything is critical, 1 if anything is high (terminal mode only)
 Integrity findings say what changed by name. When the change is yours:
 
 ```bash
-shakti --accept   # prints the diff it is accepting, then re-baselines
+sakshin --accept   # prints the diff it is accepting, then re-baselines
 ```
 
-This is the only thing Shakti ever writes (`~/.shakti_integrity`). The baseline is signed with your token, so editing it by hand is reported as tampering. Routine churn does not need accepting: new sessions, task run state, and `permissions.allow` edits (reported as LOW; broad rules are flagged on their own).
+This is the only thing Sakshin ever writes (`~/.sakshin_integrity`). The baseline is signed with your token, so editing it by hand is reported as tampering. Routine churn does not need accepting: new sessions, task run state, and `permissions.allow` edits (reported as LOW; broad rules are flagged on their own).
 
-## Config: `~/.shakti.json` (optional)
+## Config: `~/.sakshin.json` (optional)
 
 Each list replaces its default. Unknown keys are reported.
 

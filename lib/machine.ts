@@ -1,7 +1,7 @@
 /**
  * Mac security posture: the basics an internet-connected dev machine should have.
  * Every probe is local (no network) and fails quietly on other platforms.
- * Tests can replace probe output with files in $SHAKTI_PROBES/<name>.txt.
+ * Tests can replace probe output with files in $SAKSHIN_PROBES/<name>.txt.
  */
 import { execSync } from "child_process";
 import { readFileSync, readdirSync } from "fs";
@@ -29,7 +29,7 @@ function fixtureProbe(dir: string): (name: string) => string | null {
 export function auditMachine(): Finding[] {
   const out: Finding[] = [];
   const isMac = process.platform === "darwin";
-  const fx = process.env.SHAKTI_PROBES ? fixtureProbe(process.env.SHAKTI_PROBES) : null;
+  const fx = process.env.SAKSHIN_PROBES ? fixtureProbe(process.env.SAKSHIN_PROBES) : null;
   if (!isMac && !fx) return out;
   const probe = (name: string, cmd: string) => (fx ? fx(name) : realProbe(cmd));
 

@@ -7,7 +7,7 @@ import SwiftUI
 // bar shows, scan now, quit).
 
 @main
-struct ShaktiBarApp: App {
+struct SakshinBarApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
 
     var body: some Scene {
@@ -49,7 +49,7 @@ enum BarMetric: String, CaseIterable, Identifiable {
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
-    let store = ShaktiStore()
+    let store = SakshinStore()
     let activity = ActivityMonitor()
     private var item: NSStatusItem!
     private let popover = NSPopover()
@@ -127,7 +127,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         am.target = self
         menu.addItem(am)
         menu.addItem(.separator())
-        let quit = NSMenuItem(title: "Quit Shakti", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        let quit = NSMenuItem(title: "Quit Sakshin", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         menu.addItem(quit)
         // Show the menu for this click only, then hand left clicks back to the panel.
         item.menu = menu
@@ -158,7 +158,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else {
             symbol = "checkmark.shield"
         }
-        let img = NSImage(systemSymbolName: symbol, accessibilityDescription: "Shakti")
+        let img = NSImage(systemSymbolName: symbol, accessibilityDescription: "Sakshin")
         img?.isTemplate = true
         button.image = img
 
@@ -175,12 +175,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         button.font = NSFont.monospacedDigitSystemFont(ofSize: NSFont.menuBarFont(ofSize: 0).pointSize, weight: .regular)
         button.title = text
         button.contentTintColor = store.worst == .critical ? .systemRed : activity.diskLevel == 2 ? .systemOrange : nil
-        button.toolTip = "Shakti · left-click for the panel, right-click for options"
+        button.toolTip = "Sakshin · left-click for the panel, right-click for options"
     }
 }
 
 enum Theme {
-    static let accent = Color(red: 0.62, green: 0.32, blue: 0.86)   // Shakti violet
+    static let accent = Color(red: 0.62, green: 0.32, blue: 0.86)   // Sakshin violet
     static let clear = Color(red: 0.20, green: 0.66, blue: 0.45)
     static let card = Color.primary.opacity(0.045)
 
@@ -201,7 +201,7 @@ enum LoginItem {
         do {
             if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
         } catch {
-            NSLog("Shakti: login item change failed: \(error)")
+            NSLog("Sakshin: login item change failed: \(error)")
         }
     }
 }

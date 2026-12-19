@@ -1,10 +1,10 @@
 /**
- * Shakti Setup — generates the auth token, writes the first integrity
+ * Sakshin Setup — generates the auth token, writes the first integrity
  * baseline and locks down the audit source.
  * Run once: npm run setup
  *
  * The baseline uses the same inventory as the audit (lib/baseline.ts), so
- * setup and `shakti --accept` always snapshot the same set of things.
+ * setup and `sakshin --accept` always snapshot the same set of things.
  */
 import { randomBytes } from "crypto";
 import { writeFileSync, chmodSync, existsSync, readdirSync } from "fs";
@@ -14,7 +14,7 @@ import { KIND_LABEL, collectItems, writeBaseline } from "./lib/baseline";
 
 if (existsSync(TOKEN_PATH)) {
   console.log(`Token already exists at ${TOKEN_PATH}`);
-  console.log("Delete it first if you want to regenerate. To refresh the baseline only, run: shakti --accept");
+  console.log("Delete it first if you want to regenerate. To refresh the baseline only, run: sakshin --accept");
   process.exit(1);
 }
 
@@ -47,5 +47,5 @@ try {
 }
 
 console.log("\nSetup complete. Add to your shell:");
-console.log(`  alias shakti='SHAKTI_TOKEN=\$(cat ~/.shakti_token) npx --prefix ${here} tsx ${join(here, "audit.ts")}'`);
-console.log("\nAfter you change your Claude Code config on purpose, run: shakti --accept");
+console.log(`  alias sakshin='SAKSHIN_TOKEN=\$(cat ~/.sakshin_token) npx --prefix ${here} tsx ${join(here, "audit.ts")}'`);
+console.log("\nAfter you change your Claude Code config on purpose, run: sakshin --accept");

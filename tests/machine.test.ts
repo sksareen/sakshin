@@ -1,4 +1,4 @@
-/** Mac posture checks, driven by canned probe output (SHAKTI_PROBES). */
+/** Mac posture checks, driven by canned probe output (SAKSHIN_PROBES). */
 import { describe, it, after } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from "fs";
@@ -9,7 +9,7 @@ import { makeHome, run, cleanup, accept, audit } from "./helpers";
 function scan(home: string, probes: Record<string, string>, withPorts = false) {
   const dir = mkdtempSync(join(tmpdir(), "probes-"));
   for (const [k, v] of Object.entries(probes)) writeFileSync(join(dir, `${k}.txt`), v);
-  const r = run(home, ["--json", "--full"], { SHAKTI_PROBES: dir });
+  const r = run(home, ["--json", "--full"], { SAKSHIN_PROBES: dir });
   rmSync(dir, { recursive: true, force: true });
   return JSON.parse(r.stdout).findings.filter((f: any) => f.category === "MACHINE" || (withPorts && f.category === "PORTS")) as any[];
 }

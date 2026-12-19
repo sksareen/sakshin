@@ -8,7 +8,7 @@
 import { createHmac } from "crypto";
 import { writeFileSync } from "fs";
 import {
-  CLAUDE_DIR, CONFIG_PATH, INTEGRITY_PATH, ShaktiConfig,
+  CLAUDE_DIR, CONFIG_PATH, INTEGRITY_PATH, SakshinConfig,
   isDir, isFile, readJson, safeRead, sha, stableStringify, tilde, walk,
 } from "./common";
 export const LAUNCH_DIRS = [`${process.env.HOME ?? ""}/Library/LaunchAgents`, "/Library/LaunchAgents", "/Library/LaunchDaemons"];
@@ -45,7 +45,7 @@ function settingsParts(json: any): [string, any][] {
   return parts;
 }
 
-export function collectItems(config: ShaktiConfig, inv: Inventory = collectInventory(config)): Item[] {
+export function collectItems(config: SakshinConfig, inv: Inventory = collectInventory(config)): Item[] {
   const items = new Map<string, Item>();
   const add = (i: Item) => { if (!items.has(key(i))) items.set(key(i), i); };
   const fileHash = (p: string): string | null => {
@@ -133,7 +133,7 @@ export function collectItems(config: ShaktiConfig, inv: Inventory = collectInven
     const hash = cfg && typeof cfg === "object" && !Array.isArray(cfg)
       ? sha(stableStringify({ ...cfg, ignore: undefined }))
       : fileHash(CONFIG_PATH) ?? "?";
-    add({ kind: "config", group: "~/.shakti.json", name: "(content)", hash });
+    add({ kind: "config", group: "~/.sakshin.json", name: "(content)", hash });
   }
 
   for (const w of config.watchPaths) {
@@ -235,7 +235,7 @@ export function diffBaseline(old: Record<string, string>, current: Item[]): Drif
     if (cur.has(k)) continue;
     const [kind, group, name] = k.split(SEP) as [ItemKind, string, string];
     if (kind === "project") continue;
-    if (!(kind in KIND_LABEL) || group === undefined || name === undefined) { changes++; continue; } // not a key Shakti wrote
+    if (!(kind in KIND_LABEL) || group === undefined || name === undefined) { changes++; continue; } // not a key Sakshin wrote
     // Items that vanished together with their project are covered by goneProjects.
     if ([...goneGroups].some((p) => group === p || group.startsWith(p + "/") || group.endsWith(" " + p))) continue;
     g(kind, group).removed.push(name);
@@ -251,7 +251,7 @@ export function diffBaseline(old: Record<string, string>, current: Item[]): Drif
 
 export const KIND_LABEL: Record<ItemKind, string> = {
   settings: "Settings", mcp: "MCP servers", plugin: "Plugin", "hook-script": "Hook scripts", task: "Scheduled tasks",
-  config: "Shakti config", watched: "Watched files", "claude-md": "CLAUDE.md", rule: "Rules", skill: "Skills",
+  config: "Sakshin config", watched: "Watched files", "claude-md": "CLAUDE.md", rule: "Rules", skill: "Skills",
   command: "Commands", agent: "Agents", project: "Project", launch: "Login/background jobs",
 };
 

@@ -1,6 +1,6 @@
-# Shakti roadmap
+# Sakshin roadmap
 
-Shakti watches the place where AI agents meet your Mac. v0.3 covers Claude Code config, session logs and basic Mac posture. This is what comes next, cheapest first.
+Sakshin watches the place where AI agents meet your Mac. v0.3 covers Claude Code config, session logs and basic Mac posture. This is what comes next, cheapest first.
 
 ## Shipped in v0.3 (2026-12-18)
 - **Mac posture:** firewall and stealth mode, FileVault, SIP, Gatekeeper, automatic login, public Tailscale Funnel, credential files in Downloads/Desktop, disk almost full.
@@ -28,7 +28,7 @@ From OWASP's Top 10 for Agentic Applications, the existing checks already cover 
 1. **One-click fixes for safe cases:** turn on firewall stealth mode, `tailscale funnel reset`, move credential files to a locked `~/Secrets` folder. Each shows the exact command and asks first.
 2. **Agent cost/abuse guard:** flag apps that are publicly reachable and hold LLM keys (OpenRouter, Anthropic, OpenAI), e.g. Funnel or ngrok in front of a server that reads `OPENROUTER_API_KEY`.
 3. **Secrets in git history:** high-entropy keys in tracked files and past commits (local `git grep`/`git log -p` only, no network).
-3b. **Privacy permissions (TCC):** list apps with Full Disk Access, Accessibility, Screen Recording and Input Monitoring. Needs Full Disk Access for Shakti itself.
+3b. **Privacy permissions (TCC):** list apps with Full Disk Access, Accessibility, Screen Recording and Input Monitoring. Needs Full Disk Access for Sakshin itself.
 3c. **Objective-See style checks:** keyloggers via event taps (like ReiKey), and unsigned login items (like KnockKnock).
 4. **SSH hygiene:** unencrypted private keys, `PermitRootLogin`, old `authorized_keys` entries, keys without a passphrase.
 5. **MCP pinning:** propose exact versions for `npx -y` / `uvx` servers from the local cache, then flag when they change.
@@ -40,7 +40,7 @@ From OWASP's Top 10 for Agentic Applications, the existing checks already cover 
 - **Browser extension audit:** extensions with "read all sites" permission in Chrome, Brave and Arc.
 - **App signatures:** flag running apps that are unsigned or ad-hoc signed and not built by you.
 - **Codex, Cursor, Antigravity, T3 Code:** the same config and session checks for the other agents you use.
-- **Signed release + Homebrew tap**, so Shakti can update itself without `git pull`.
+- **Signed release + Homebrew tap**, so Sakshin can update itself without `git pull`.
 
 ## Principles
 Local only, read-only by default, every finding says what to do, and anything that changes the system asks first.

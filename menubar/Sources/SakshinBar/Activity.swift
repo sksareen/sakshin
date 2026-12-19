@@ -166,7 +166,7 @@ final class ActivityMonitor: ObservableObject {
     /// `ps` with full executable paths, grouped by owning app. Returns the top
     /// groups and the summed %CPU of everything.
     nonisolated static func readProcesses(myUID: uid_t) -> ([AppLoad], [AppLoad], Double) {
-        guard let r = try? ShaktiRunner.run("/bin/ps", ["-Ao", "pid=,uid=,pcpu=,rss=,comm="], env: nil, cwd: nil),
+        guard let r = try? SakshinRunner.run("/bin/ps", ["-Ao", "pid=,uid=,pcpu=,rss=,comm="], env: nil, cwd: nil),
               let text = String(data: r.out, encoding: .utf8) else { return ([], [], 0) }
         var groups: [String: AppLoad] = [:]
         var total = 0.0

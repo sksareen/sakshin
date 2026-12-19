@@ -1,6 +1,6 @@
-# Shakti alerting review (2026-12-17)
+# Sakshin alerting review (2026-12-17)
 
-Short version: Shakti checks the Claude Code setup you had in spring 2026. Your setup has since moved to plugins, `~/.claude.json` MCP servers, scheduled tasks and a background daemon, and Shakti looks at none of them. Meanwhile some old rules fire forever or never fire at all.
+Short version: Sakshin checks the Claude Code setup you had in spring 2026. Your setup has since moved to plugins, `~/.claude.json` MCP servers, scheduled tasks and a background daemon, and Sakshin looks at none of them. Meanwhile some old rules fire forever or never fire at all.
 
 ## 1. Blind spots (things that now exist and aren't checked)
 
@@ -17,7 +17,7 @@ Short version: Shakti checks the Claude Code setup you had in spring 2026. Your 
 ## 2. Rules that are stale or broken
 
 - **AgentCraft check uses a hard-coded npx cache hash** (`_npx/6bf25bc83f26a9ed`). Any reinstall changes the hash, so it now quietly reports "not found". Locate the package by glob, or drop the check if you no longer use AgentCraft.
-- **Integrity baseline never refreshes.** Any legit edit to `settings.json` alerts forever, which trains you to ignore it. It also watches `~/.claude/sidekick.md` (probably gone) and misses `settings.local.json`, `~/.claude.json` MCP block, hook scripts and plugin list. Add `shakti accept` to re-baseline after reviewing a diff, and show *what* changed.
+- **Integrity baseline never refreshes.** Any legit edit to `settings.json` alerts forever, which trains you to ignore it. It also watches `~/.claude/sidekick.md` (probably gone) and misses `settings.local.json`, `~/.claude.json` MCP block, hook scripts and plugin list. Add `sakshin accept` to re-baseline after reviewing a diff, and show *what* changed.
 - **"Trusted MCP" allowlist is old names** (`sakshi`, `agentgraph`, `coop`). `sauron`, `point`, `printer` and every plugin tool count as "external", so the LOW alert is noise. Make it a config list.
 - **Exfil detection only looks at a command's first line starting with `curl`/`wget`.** Misses `cat x | curl ...`, `python -c "requests.post"`, `node -e fetch`, `gh gist create`, `scp`, `rsync`, DNS tricks. Scan the whole command, and treat "secret read + network call in the same session" as HIGH.
 - **Network-hook regex matches `fetch`** anywhere, so any hook mentioning "prefetch" is CRITICAL. Tighten to command boundaries.
@@ -44,4 +44,4 @@ Also: tool-result hits are always CRITICAL, and the "looks like source code" fil
 5. Secrets-access + correlated exfil rule.
 6. Scheduled tasks/daemon inventory.
 
-Note: Shakti has no git history, and `audit.ts` is chmod 444 by design. I'd `git init` it before changing anything, so every rule change is reviewable.
+Note: Sakshin has no git history, and `audit.ts` is chmod 444 by design. I'd `git init` it before changing anything, so every rule change is reviewable.

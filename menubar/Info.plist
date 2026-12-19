@@ -3,17 +3,17 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleName</key>
-    <string>Shakti</string>
+    <string>Sakshin</string>
     <key>CFBundleDisplayName</key>
-    <string>Shakti</string>
+    <string>Sakshin</string>
     <key>CFBundleIdentifier</key>
-    <string>com.shakti.menubar</string>
+    <string>com.sakshin.menubar</string>
     <key>CFBundleVersion</key>
     <string>0.1.0</string>
     <key>CFBundleShortVersionString</key>
     <string>0.1.0</string>
     <key>CFBundleExecutable</key>
-    <string>ShaktiBar</string>
+    <string>SakshinBar</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>LSUIElement</key>

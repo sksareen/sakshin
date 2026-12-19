@@ -7,7 +7,7 @@
 import { statSync } from "fs";
 import { basename, dirname, join, relative, resolve } from "path";
 import {
-  CLAUDE_DIR, CLAUDE_JSON, HOME, PLUGINS_DIR, ShaktiConfig,
+  CLAUDE_DIR, CLAUDE_JSON, HOME, PLUGINS_DIR, SakshinConfig,
   isDir, isFile, listDir, readJson, safeRead, tilde, walk,
 } from "./common";
 
@@ -364,7 +364,7 @@ export function projectName(root: string): string {
 
 let cached: Inventory | null = null;
 
-export function collectInventory(config: ShaktiConfig): Inventory {
+export function collectInventory(config: SakshinConfig): Inventory {
   if (cached) return cached;
 
   const cj = readJson(CLAUDE_JSON);

@@ -46,13 +46,13 @@ const made: string[] = [];
 
 /** Fresh fake HOME built from tests/fixtures/<profile>/home, with a token on disk. */
 export function makeHome(profile: "clean" | "dirty" | "empty"): string {
-  const home = realpathSync(mkdtempSync(join(tmpdir(), `shakti-${profile}-`)));
+  const home = realpathSync(mkdtempSync(join(tmpdir(), `sakshin-${profile}-`)));
   made.push(home);
   if (profile !== "empty") {
     cpSync(join(REPO, "tests", "fixtures", profile, "home"), home, { recursive: true });
     expand(home, home);
   }
-  writeFileSync(join(home, ".shakti_token"), TOKEN + "\n", { mode: 0o600 });
+  writeFileSync(join(home, ".sakshin_token"), TOKEN + "\n", { mode: 0o600 });
   return home;
 }
 
@@ -60,14 +60,14 @@ export function cleanup() {
   for (const h of made.splice(0)) rmSync(h, { recursive: true, force: true });
 }
 
-const NO_PROBES = mkdtempSync(join(tmpdir(), "shakti-noprobes-"));
+const NO_PROBES = mkdtempSync(join(tmpdir(), "sakshin-noprobes-"));
 
 export function run(home: string, args: string[], env: Record<string, string | undefined> = {}) {
   const r = spawnSync(process.execPath, [TSX, join(REPO, "audit.ts"), ...args], {
     cwd: REPO,
     encoding: "utf-8",
     maxBuffer: 64 * 1024 * 1024,
-    env: { PATH: process.env.PATH, HOME: home, SHAKTI_TOKEN: TOKEN, SHAKTI_PROBES: NO_PROBES, ...env } as NodeJS.ProcessEnv,
+    env: { PATH: process.env.PATH, HOME: home, SAKSHIN_TOKEN: TOKEN, SAKSHIN_PROBES: NO_PROBES, ...env } as NodeJS.ProcessEnv,
   });
   return { status: r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
 }
