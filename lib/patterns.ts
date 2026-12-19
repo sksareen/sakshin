@@ -539,6 +539,8 @@ function netFromSegment(seg: string, pipedInto: boolean): NetUse | null {
       for (const m of seg.matchAll(/(?:TCP4?|UDP|OPENSSL|SSL):([\w.-]+):\d+/gi)) hosts.add(m[1].toLowerCase());
       const listen = /(?:^|\s)-[a-zA-Z]*l/.test(" " + rest) || /LISTEN/i.test(rest);
       if (/(?:^|\s)-[a-zA-Z]*z/.test(" " + rest)) return null; // -z is a port probe: nothing is sent
+      // -U talks to a Unix socket file on this Mac (local IPC, e.g. a dev daemon's .sock), not the network.
+      if (/(?:^|\s)-[a-zA-Z]*U/.test(" " + rest) || /UNIX(?:-CONNECT|-CLIENT)?:/i.test(rest)) return null;
       if (!listen && hosts.size === 0) hosts.add("(unresolved)");
       return mk(true, true);
     }
