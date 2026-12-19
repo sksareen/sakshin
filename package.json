@@ -19,7 +19,7 @@
     "typecheck": "tsc -p ."
   },
   "dependencies": {
-    "tsx": "^4.19.0"
+    "tsx": "^4.23.16"
   },
   "devDependencies": {
     "@types/node": "^22.20.8",
