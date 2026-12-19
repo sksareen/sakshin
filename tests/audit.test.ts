@@ -415,7 +415,7 @@ describe("integrity baseline", () => {
 describe("self-flagging", () => {
   it("does not flag its own source, tests or docs when an agent reads them", () => {
     const home = makeHome("empty");
-    const files = ["audit.ts", "setup.ts", "README.md", "menubar/alerting-review.md", "menubar/README.md"];
+    const files = ["audit.ts", "setup.ts", "README.md", "docs/alerting-review.md", "menubar/README.md"];
     for (const dir of ["lib", "tests"]) for (const f of readdirSync(join(REPO, dir))) if (f.endsWith(".ts")) files.push(`${dir}/${f}`);
     const lines: string[] = [];
     let n = 0;

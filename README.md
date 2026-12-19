@@ -1,6 +1,28 @@
 # Sakshin
 
-A local security auditor for a Claude Code setup on macOS. It is read-only, makes no network calls, and will not run without your token. Every finding above INFO comes with a one-line "what to do about it".
+[![CI](https://github.com/sksareen/sakshin/actions/workflows/ci.yml/badge.svg)](https://github.com/sksareen/sakshin/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
+**The witness for your AI-agent Mac.** Sakshin (साक्षी, Sanskrit for "the witness") watches the place where AI agents meet your computer: what Claude Code is allowed to do, what its hooks, MCP servers and plugins can reach, what your sessions actually did, and whether the Mac underneath is locked down and healthy.
+
+- **Security:** permissions, hooks, MCP servers, plugins and instructions, prompt injection and credential exfil in session logs, plus Mac posture (firewall, FileVault, SIP, Gatekeeper, sharing services, exposed ports).
+- **Integrity:** a signed baseline of your agent setup, so a new MCP server, hook or LaunchAgent shows up by name.
+- **Performance:** a menu bar app with CPU, memory, thermal state and free disk next to the findings.
+
+It is read-only, makes no network calls, and will not run without your token. Every finding above INFO comes with a one-line "what to do about it".
+
+## Install
+
+Needs macOS, Node 20 or newer, and (for the menu bar app) the Xcode command line tools.
+
+```bash
+git clone https://github.com/sksareen/sakshin && cd sakshin
+npm install
+npm run setup          # writes ~/.sakshin_token and the first baseline, prints a shell alias
+./menubar/build.sh     # optional: builds ~/Applications/Sakshin.app and opens it
+```
+
+Add the alias that `npm run setup` prints to your shell profile, then run `sakshin`.
 
 ## What it checks
 
@@ -17,11 +39,9 @@ A local security auditor for a Claude Code setup on macOS. It is read-only, make
 
 Projects are the paths listed in `~/.claude.json` (plus `projectRoots` from the config).
 
-## Setup
+## Usage
 
 ```bash
-npm install
-npm run setup     # writes ~/.sakshin_token and the first baseline, prints a shell alias
 sakshin            # last 24h
 sakshin --since=7d --full
 sakshin --json     # { findings, system, elapsed_ms } for the menu bar app
@@ -37,7 +57,7 @@ Integrity findings say what changed by name. When the change is yours:
 sakshin --accept   # prints the diff it is accepting, then re-baselines
 ```
 
-This is the only thing Sakshin ever writes (`~/.sakshin_integrity`). The baseline is signed with your token, so editing it by hand is reported as tampering. Routine churn does not need accepting: new sessions, task run state, and `permissions.allow` edits (reported as LOW; broad rules are flagged on their own).
+This is the only file the CLI writes after setup (`~/.sakshin_integrity`). The baseline is signed with your token, so editing it by hand is reported as tampering. Routine churn does not need accepting: new sessions, task run state, and `permissions.allow` edits (reported as LOW; broad rules are flagged on their own).
 
 ## Config: `~/.sakshin.json` (optional)
 
@@ -71,3 +91,17 @@ npm run typecheck
 ```
 
 `tests/fixtures/dirty` contains live injection and exfil samples on purpose. Hidden characters are generated at test time from `__TAGS[...]__` placeholders, so no file in the repo contains invisible text.
+
+## Privacy
+
+- No network calls. Checks read local files and run local commands (`ps`, `lsof`, `csrutil`, `fdesetup`, `spctl` and similar), without admin rights.
+- The only files Sakshin writes are `~/.sakshin_integrity` (with `--accept` or setup), `~/.sakshin_token` (setup), and, from the menu bar app, the `ignore` list in `~/.sakshin.json` and `~/.attic/flags/sakshin.json` for [Attic](https://github.com/sksareen/attic).
+- Findings show masked secrets (`sk-****`), never the full value.
+
+## Roadmap, contributing and security
+
+What's next is in [ROADMAP.md](ROADMAP.md) and what changed in [CHANGELOG.md](CHANGELOG.md). Pull requests are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems privately, as described in [SECURITY.md](SECURITY.md).
+
+## License
+
+MIT. See [LICENSE](LICENSE).

@@ -1,0 +1,29 @@
+name: Bug report or false positive
+description: A finding that's wrong, a crash, or something that doesn't work.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        If you found a way to slip past Sakshin, please use [private reporting](https://github.com/sksareen/sakshin/security/advisories/new) instead.
+        Findings can contain paths and commands from your machine: check before pasting.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: The finding (category, message, severity) or the error, and what you expected.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: macOS and Node versions
+      placeholder: macOS 26.2, Node 22
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      multiple: true
+      options: [Integrity, Settings, Hooks, MCP, Plugins, Instructions, Sessions, Ports, Mac posture, Menu bar app, Setup]
